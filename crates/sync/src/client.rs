@@ -15,7 +15,7 @@ use drawcraft_sync_protocol::{
 };
 
 #[cfg(not(target_arch = "wasm32"))]
-use drawcraft_sync_protocol::{ApiErrorBody, normalize_server_url};
+use drawcraft_sync_protocol::{ApiErrorBody, HASH_SCHEME_HEADER, normalize_server_url};
 #[cfg(not(target_arch = "wasm32"))]
 use serde::Serialize;
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,6 +33,18 @@ use crate::types::{ActiveAccountSession, SyncError};
 const MAX_SYNC_RESPONSE_BYTES: u64 = 512 * 1024 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_ERROR_BODY_BYTES: u64 = 64 * 1024;
+/// Value of `HASH_SCHEME_HEADER`: the canonical hash scheme this client computes.
+#[cfg(not(target_arch = "wasm32"))]
+const HASH_SCHEME_VALUE: &str = "3";
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn hash_scheme_header_value_matches_protocol() {
+    assert_eq!(
+        HASH_SCHEME_VALUE,
+        drawcraft_sync_protocol::HASH_SCHEME.to_string()
+    );
+}
 
 #[derive(Clone, Debug)]
 pub struct SyncHttpClient {
@@ -253,6 +265,7 @@ impl SyncHttpClient {
             .agent
             .get(&url)
             .header("Authorization", &format!("Bearer {}", session.access_token))
+            .header(HASH_SCHEME_HEADER, HASH_SCHEME_VALUE)
             .call()
             .map_err(map_transport_error)?;
         decode_json_response(resp)
@@ -342,7 +355,11 @@ impl SyncHttpClient {
         bearer: Option<&str>,
         payload: &Req,
     ) -> Result<Resp, SyncError> {
-        let mut req = self.agent.post(url);
+        // Every response carrying hashes must use the scheme this client computes.
+        let mut req = self
+            .agent
+            .post(url)
+            .header(HASH_SCHEME_HEADER, HASH_SCHEME_VALUE);
         if let Some(tok) = bearer {
             req = req.header("Authorization", &format!("Bearer {tok}"));
         }

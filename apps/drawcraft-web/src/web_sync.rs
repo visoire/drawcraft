@@ -555,6 +555,11 @@ async fn fetch_json<Req: Serialize, Resp: DeserializeOwned>(
     }
     if let Some(tok) = bearer {
         let _ = headers.set("Authorization", &format!("Bearer {tok}"));
+        // Hash-carrying responses (pull, push) must use the scheme this client computes.
+        let _ = headers.set(
+            drawcraft_sync_protocol::HASH_SCHEME_HEADER,
+            &drawcraft_sync_protocol::HASH_SCHEME.to_string(),
+        );
     }
 
     let init = web_sys::RequestInit::new();

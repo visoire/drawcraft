@@ -26,6 +26,8 @@ members = [
     # Native shells
     "apps/drawcraft",
     "apps/drawcraft-cli",
+    # Self-hosted sync server (native only)
+    "apps/drawcraft-server",
     # Tooling
     "xtask",
 ]
@@ -76,6 +78,13 @@ egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 winit = { version = "0.30", default-features = false, features = ["wayland-dlopen", "wayland-csd-adwaita"] }
 hayro = "0.9"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico", "webp", "gif", "tiff", "tga", "pnm", "qoi"] }
+# Self-hosted sync server only (`apps/drawcraft-server`; never below L6, see xtask layers).
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+redb = "4.6"
+argon2 = "0.6"
+getrandom = "0.4"
+env_logger = "0.11"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

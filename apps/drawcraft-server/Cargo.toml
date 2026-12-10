@@ -1,0 +1,39 @@
+[package]
+name = "drawcraft-server"
+version.workspace = true
+edition.workspace = true
+description = "Self-hosted DrawCraft account and offline-first sync server"
+license.workspace = true
+publish = false
+
+[lib]
+name = "drawcraft_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "drawcraft-server"
+path = "src/main.rs"
+
+[dependencies]
+drawcraft-doc.workspace = true
+drawcraft-format.workspace = true
+drawcraft-sync-protocol.workspace = true
+drawcraft-sync.workspace = true
+axum.workspace = true
+tokio.workspace = true
+redb.workspace = true
+argon2.workspace = true
+getrandom.workspace = true
+env_logger.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+log.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+ureq.workspace = true
+
+[lints]
+workspace = true

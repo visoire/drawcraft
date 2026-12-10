@@ -8,6 +8,7 @@ Every third-party asset, icon, font and code lineage in **DrawCraft** is recorde
 |---|---|---|---|
 | **PaperCraft** (`alyxhard/papercraft`), commit `02e3453f2e33f4059384a71d782b4726270ed42d` | `MIT OR Apache-2.0` | Source of the `L0-L5` crates (`geom`, `color`, `raster`, `tablet`, `doc`, `ops`, `paint`, `compose`, `format`, `sync-protocol`, `sync`, `engine`), the headless CLI, the egui shell (`crates/ui`), the web host and the desktop shell, renamed to `drawcraft-*`; also `clippy.toml` and the shape of `deny.toml`. Its logo and Windows resource script were **not** taken. | `crates/*`, `apps/*` |
 | **PaperCraft** `v0.1.2` to `v0.2.0` (public compare diff) | `MIT OR Apache-2.0` | Re-implemented: local profiles bound to the signed-in cloud account (`owner_cloud_user_id`, `accessible_local_profiles`) and the ruler improvements (variable depth, corner clamping, tick spacing, placement in the visible area). Not taken: sign-in modal rewrite, repository footer, updater. | `crates/sync`, `crates/engine/src/sync_state.rs`, `crates/ui/src/{canvas,toolbar,lib}.rs` |
+| **PaperCraft** `v0.10.0` (`apps/papercraft-server-cli`) | `MIT OR Apache-2.0` | Adapted, not copied verbatim: the self-hosted sync server's endpoint set, push / pull / prune-to-local semantics (optimistic versions, metadata last-writer-wins, tombstones), account Trash and admin commands, rate limiting and local-discovery counts. Rewritten for DrawCraft: redb storage split into small modules, Argon2id with explicit parameters, refresh-token rotation with replay detection, server-side hash schemes 2 and 3, long-poll `/sync/wait`, loopback-only wildcard CORS, security headers and per-route timeouts. No branding, tray UI or installer was taken. | `apps/drawcraft-server` |
 
 Original DrawCraft work on top: study tapes and flashcards, tablet / palm-rejection modules, theme tokens and PDF dark-mode inversion, the `drawcraft-storage` crate, OPFS / IndexedDB persistence, the PWA shell, folders, favorites, import of notebook-app backups, Word and PDF files, custom page backgrounds, document-scan cleanup, and the redesigned library and editor.
 
@@ -49,5 +50,6 @@ Fonts are embedded in the binary and never loaded from a CDN.
 |---|---|---|
 | `zip` (`deflate` only) | `MIT` | Reading notebook-app backups, `.goodnotes` and `.docx` files; test archives |
 | `egui` / `eframe`, `hayro`, `image`, `flate2`, `serde`, `chrono` | `MIT` / `Apache-2.0` | UI, PDF rendering, images, compression, serialization, time |
+| `axum`, `tokio`, `redb`, `argon2`, `env_logger` | `MIT` / `MIT OR Apache-2.0` | Sync server only (`apps/drawcraft-server`; banned below `L6` by `cargo xtask layers`) |
 
 Run `cargo deny check` for the full dependency license report.
