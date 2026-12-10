@@ -33,6 +33,50 @@ pub const MAX_PUSH_BATCH_SIZE: usize = 64;
 
 pub const ERR_CODE_PASSWORD_RESET_REQUIRED: &str = "password_reset_required";
 pub const ERR_CODE_PASSWORD_CHANGE_REQUIRED: &str = "password_change_required";
+/// Login refused: the account sits in the server's account trash (restorable by an admin).
+pub const ERR_CODE_ACCOUNT_IN_TRASH: &str = "account_in_trash";
+/// Registration refused: the e-mail address belongs to an account in the server's trash.
+pub const ERR_CODE_EMAIL_IN_TRASH: &str = "email_in_trash";
+/// Registration refused: the username belongs to an account in the server's trash.
+pub const ERR_CODE_USERNAME_IN_TRASH: &str = "username_in_trash";
+/// Too many requests from this client; retry later (HTTP 429).
+pub const ERR_CODE_RATE_LIMITED: &str = "rate_limited";
+/// Request body or notebook exceeds the server limit (HTTP 413).
+pub const ERR_CODE_PAYLOAD_TOO_LARGE: &str = "payload_too_large";
+/// The server does not accept new accounts (HTTP 403).
+pub const ERR_CODE_REGISTRATION_CLOSED: &str = "registration_closed";
+/// Client-side: the server at the URL is not a DrawCraft sync server.
+pub const ERR_CODE_UNSUPPORTED_SERVICE: &str = "unsupported_service";
+
+/// `service` value every DrawCraft sync server reports in [`ServerInfoResponse`]. Clients
+/// refuse other services: hash domains and formats differ, so they cannot interoperate.
+pub const SERVICE_NAME: &str = "drawcraft-server";
+
+/// Request header in which a client states its canonical hash scheme. A server answers
+/// clients without it (DrawCraft v1.0.0) with scheme-2 hashes.
+pub const HASH_SCHEME_HEADER: &str = "x-drawcraft-hash-scheme";
+
+/// Server capability: long-poll `GET /api/v1/sync/wait`.
+pub const FEATURE_SYNC_WAIT: &str = "sync_wait";
+/// Server capability: `POST /api/v1/sync/prune-to-local`.
+pub const FEATURE_PRUNE_TO_LOCAL: &str = "prune_to_local";
+/// Server capability: deleted accounts go to a restorable account trash first.
+pub const FEATURE_ACCOUNT_TRASH: &str = "account_trash";
+/// Server capability: stores merge bases for three-way notebook merges.
+pub const FEATURE_MERGE_V1: &str = "merge_v1";
+
+/// Long-poll bounds for `GET /api/v1/sync/wait` (`timeout_ms` is clamped into this range).
+pub const MIN_WAIT_TIMEOUT_MS: u64 = 1_000;
+pub const MAX_WAIT_TIMEOUT_MS: u64 = 25_000;
+pub const DEFAULT_WAIT_TIMEOUT_MS: u64 = 20_000;
+
+/// Clamps a requested long-poll timeout into [`MIN_WAIT_TIMEOUT_MS`]..=[`MAX_WAIT_TIMEOUT_MS`];
+/// `None` selects [`DEFAULT_WAIT_TIMEOUT_MS`].
+pub fn clamp_wait_timeout_ms(requested: Option<u64>) -> u64 {
+    requested
+        .unwrap_or(DEFAULT_WAIT_TIMEOUT_MS)
+        .clamp(MIN_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS)
+}
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -377,6 +421,38 @@ pub struct ServerInfoResponse {
     pub max_notebook_bytes: usize,
     #[serde(default)]
     pub local_discovery: LocalDiscoverySummary,
+    /// Canonical hash scheme the server computes (missing: scheme 2).
+    #[serde(default = "default_server_hash_scheme")]
+    pub hash_scheme: u32,
+    /// Optional capabilities (`FEATURE_*`); missing on servers that predate them.
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
+fn default_server_hash_scheme() -> u32 {
+    LEGACY_HASH_SCHEME
+}
+
+impl ServerInfoResponse {
+    /// `true` when the server identifies as a DrawCraft sync server.
+    pub fn is_drawcraft_server(&self) -> bool {
+        self.service == SERVICE_NAME
+    }
+
+    /// `true` when the server advertises `feature` (one of the `FEATURE_*` constants).
+    pub fn supports(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
+}
+
+/// Response of `GET /api/v1/sync/wait`: `changed` is `true` once the account's cursor or
+/// preferences version moved past the values the client sent, or `false` on timeout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncWaitResponse {
+    pub changed: bool,
+    pub server_cursor: u64,
+    #[serde(default)]
+    pub prefs_version: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
