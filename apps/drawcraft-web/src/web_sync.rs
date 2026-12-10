@@ -2,7 +2,8 @@ use std::sync::mpsc;
 
 use drawcraft_sync::{
     ActiveAccountSession, SyncBatch, SyncCycleDriver, SyncCycleOutcome, SyncError,
-    build_conflict_preview_if_needed, build_prune_to_local_request, outcome_from_full_pull,
+    build_conflict_preview_if_needed, build_prune_to_local_request, is_payload_too_large,
+    outcome_from_full_pull,
 };
 use drawcraft_sync_protocol::{
     ApiErrorBody, AuthResponse, ChangeEmailRequest, ERR_CODE_PASSWORD_CHANGE_REQUIRED,
@@ -382,8 +383,11 @@ async fn run_web_sync_cycle_keep_local(
     let mut driver = SyncCycleDriver::new(&forced);
 
     while let Some(req) = driver.next_push_request(&forced) {
-        let resp = push_with_refresh(session, &req).await?;
-        driver.record_push_chunk_response(resp, &forced);
+        match push_with_refresh(session, &req).await {
+            Ok(resp) => driver.record_push_chunk_response(resp, &forced),
+            Err(err) if is_payload_too_large(&err) && driver.record_push_chunk_too_large() => {}
+            Err(err) => return Err(err),
+        }
     }
 
     let prune_req = build_prune_to_local_request(&forced);
@@ -501,8 +505,11 @@ async fn run_web_sync_cycle(
     let mut driver = SyncCycleDriver::new(batch);
 
     while let Some(req) = driver.next_push_request(batch) {
-        let resp = push_with_refresh(session, &req).await?;
-        driver.record_push_chunk_response(resp, batch);
+        match push_with_refresh(session, &req).await {
+            Ok(resp) => driver.record_push_chunk_response(resp, batch),
+            Err(err) if is_payload_too_large(&err) && driver.record_push_chunk_too_large() => {}
+            Err(err) => return Err(err),
+        }
     }
 
     let (pull_resp, refreshed_on_pull) = pull_with_refresh(session, batch.client_cursor).await?;

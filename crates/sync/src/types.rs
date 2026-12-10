@@ -197,6 +197,10 @@ pub struct NotebookSyncMeta {
     /// Last state shared with the server, used as the three-way merge ancestor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_base: Option<DocumentMergeBase>,
+    /// Content hash the server refused as too large (HTTP 413). The notebook is not uploaded
+    /// again until its content changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_too_large_hash: Option<String>,
 }
 
 impl NotebookSyncMeta {
@@ -403,8 +407,38 @@ impl SyncManifest {
                 last_error: None,
                 conflict_of_notebook_id: None,
                 merge_base: None,
+                blocked_too_large_hash: None,
             });
         }
+    }
+
+    /// Remembers that the server refused `notebook_id` at `content_hash` as too large.
+    pub fn mark_notebook_too_large(&mut self, notebook_id: &str, content_hash: &str, reason: &str) {
+        if let Some(meta) = self
+            .notebooks
+            .iter_mut()
+            .find(|m| m.notebook_id == notebook_id)
+        {
+            meta.blocked_too_large_hash = Some(content_hash.to_string());
+            meta.last_error = Some(reason.to_string());
+            meta.status = EntitySyncStatus::SyncError;
+        }
+    }
+
+    /// `true` while `notebook_id` still has the content the server refused as too large.
+    #[must_use]
+    pub fn is_blocked_too_large(&self, notebook_id: &str, content_hash: &str) -> bool {
+        self.meta(notebook_id)
+            .and_then(|m| m.blocked_too_large_hash.as_deref())
+            .is_some_and(|h| h == content_hash)
+    }
+
+    /// Notebooks currently set aside because the server refused them as too large.
+    pub fn blocked_too_large_ids(&self) -> impl Iterator<Item = &str> {
+        self.notebooks
+            .iter()
+            .filter(|m| m.blocked_too_large_hash.is_some())
+            .map(|m| m.notebook_id.as_str())
     }
 
     /// Stored merge ancestor of `notebook_id` (empty when none is known).
@@ -532,6 +566,7 @@ impl SyncManifest {
             meta.last_synced_at_ms = synced_at_ms;
             meta.deleted_at_ms = None;
             meta.last_error = None;
+            meta.blocked_too_large_hash = None;
             if !still_dirty {
                 meta.conflict_of_notebook_id = None;
             }
@@ -553,6 +588,7 @@ impl SyncManifest {
                 last_error: None,
                 conflict_of_notebook_id: None,
                 merge_base: None,
+                blocked_too_large_hash: None,
             });
         }
     }
@@ -737,6 +773,8 @@ pub struct SyncCycleOutcome {
     pub pulled_count: usize,
     pub conflict_count: usize,
     pub synced_at_ms: i64,
+    /// Notebooks the server refused as too large (HTTP 413); every other change still synced.
+    pub blocked_too_large: Vec<String>,
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]

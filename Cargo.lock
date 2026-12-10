@@ -1052,6 +1052,7 @@ dependencies = [
  "drawcraft-geom",
  "drawcraft-paint",
  "drawcraft-raster",
+ "drawcraft-storage",
  "drawcraft-sync",
  "drawcraft-sync-protocol",
  "eframe",

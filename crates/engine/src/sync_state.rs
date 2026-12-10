@@ -567,6 +567,34 @@ impl Session {
         self.sync.last_dirty_at_ms
     }
 
+    /// Rough size of what the next sync would upload (see
+    /// [`drawcraft_sync::schedule::estimate_document_bytes`]); `0` when nothing is pending.
+    pub fn pending_sync_bytes_estimate(&self) -> usize {
+        if !self.is_viewing_cloud() {
+            return 0;
+        }
+        self.notebooks
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| {
+                let slot_dirty = self
+                    .sync
+                    .slot_dirty_hash
+                    .get(*idx)
+                    .copied()
+                    .unwrap_or(false);
+                slot_dirty
+                    || self.sync.slot_ids.get(*idx).is_some_and(|id| {
+                        self.sync
+                            .manifest
+                            .meta(id)
+                            .is_some_and(|m| m.cloud_dirty && m.blocked_too_large_hash.is_none())
+                    })
+            })
+            .map(|(_, doc)| drawcraft_sync::schedule::estimate_document_bytes(doc))
+            .fold(0, usize::saturating_add)
+    }
+
     pub fn record_sync_failure(&mut self, offline: bool, message: String) {
         self.sync.sync_in_flight = false;
         self.sync.network_probed_offline = offline;
@@ -1504,6 +1532,11 @@ impl Session {
                 self.sync.slot_dirty_hash[idx] = false;
             }
 
+            // A notebook the server refused as too large waits until its content changes,
+            // instead of being uploaded (and refused) again on every cycle.
+            if self.sync.manifest.is_blocked_too_large(&id, &content_hash) {
+                continue;
+            }
             if let Some(meta) = self.sync.manifest.meta(&id)
                 && (meta.cloud_dirty || meta.server_version == 0)
             {
@@ -1758,6 +1791,7 @@ impl Session {
         self.sync.manifest.last_server_cursor = outcome.new_cursor;
         self.ack_accepted_uploads(&outcome.accepted_uploads, outcome.synced_at_ms);
         self.ack_accepted_folders(&outcome.accepted_folders);
+        self.mark_blocked_too_large(&outcome.blocked_too_large);
 
         for deleted_id in &outcome.cleared_tombstones {
             self.sync.manifest.clear_tombstone(deleted_id);
@@ -2322,6 +2356,37 @@ impl Session {
         {
             log::warn!("Failed saving sync manifest: {err}");
         }
+    }
+
+    /// Sets aside notebooks the server refused as too large, at their current content.
+    fn mark_blocked_too_large(&mut self, notebook_ids: &[String]) {
+        for id in notebook_ids {
+            let Some(idx) = self.find_slot_by_id(id) else {
+                continue;
+            };
+            let hash = canonical_document_hash(&self.notebooks[idx]);
+            log::warn!("Server refused notebook `{id}` as too large; it stays local until edited");
+            self.sync.manifest.mark_notebook_too_large(
+                id,
+                &hash,
+                "This notebook is larger than the server allows. It is kept on this device.",
+            );
+        }
+    }
+
+    /// Notebooks the server refused as too large, as `(notebook_id, title)`.
+    pub fn blocked_too_large_notebooks(&self) -> Vec<(String, String)> {
+        self.sync
+            .manifest
+            .blocked_too_large_ids()
+            .map(|id| {
+                let title = self
+                    .find_slot_by_id(id)
+                    .map(|idx| self.notebooks[idx].title.clone())
+                    .unwrap_or_default();
+                (id.to_string(), title)
+            })
+            .collect()
     }
 
     fn ack_accepted_uploads(
@@ -3145,6 +3210,7 @@ mod tests {
                 pulled_count: 0,
                 conflict_count: 0,
                 synced_at_ms,
+                blocked_too_large: Vec::new(),
             })
             .unwrap();
     }
@@ -3364,6 +3430,7 @@ mod tests {
                 pulled_count: 1,
                 conflict_count: 0,
                 synced_at_ms: 1000,
+                blocked_too_large: Vec::new(),
             })
             .unwrap();
 
@@ -3416,6 +3483,7 @@ mod tests {
                 pulled_count: 1,
                 conflict_count: 0,
                 synced_at_ms: 2500,
+                blocked_too_large: Vec::new(),
             })
             .unwrap();
 
@@ -3669,6 +3737,7 @@ mod tests {
                 pulled_count: 1,
                 conflict_count: 0,
                 synced_at_ms: 100,
+                blocked_too_large: Vec::new(),
             })
             .unwrap();
 
@@ -3713,6 +3782,7 @@ mod tests {
                 pulled_count: 1,
                 conflict_count: 0,
                 synced_at_ms: 200,
+                blocked_too_large: Vec::new(),
             })
             .unwrap();
 
@@ -4041,6 +4111,7 @@ mod tests {
             pulled_count: 1,
             conflict_count: 0,
             synced_at_ms: 100,
+            blocked_too_large: Vec::new(),
         }
     }
 
@@ -4116,6 +4187,41 @@ mod tests {
         assert_eq!(meta.server_version, 2);
         assert!(meta.cloud_dirty);
         assert!(session.sync.manifest.merge_base("nb-merge").is_consistent());
+    }
+
+    #[test]
+    fn notebook_refused_as_too_large_waits_until_it_changes() {
+        let dir = temp_dir("too_large");
+        let mut session = Session::open_desktop_library(dir.0.clone());
+        let acct = fake_account("user-big", "big@example.com", "big_user");
+        session.switch_to_authenticated_library(acct.clone(), AuthWorkspaceMode::SwitchOnly);
+        let shared = two_page_doc("nb-big");
+        session
+            .apply_sync_outcome(remote_outcome(&acct, &shared, 1))
+            .unwrap();
+        edit_slot(&mut session, "nb-big", |d| add_text(d, 0, "huge scan"));
+        assert!(session.pending_sync_bytes_estimate() > 0);
+
+        let batch = session.prepare_sync_batch().unwrap();
+        assert!(batch.local_docs.iter().any(|d| d.notebook_id == "nb-big"));
+        let mut outcome = remote_outcome(&acct, &shared, 1);
+        outcome.downloaded_updates.clear();
+        outcome.blocked_too_large = vec!["nb-big".to_string()];
+        session.apply_sync_outcome(outcome).unwrap();
+
+        let status = session.execute("sync.status", &json!({})).unwrap();
+        assert_eq!(status["blockedTooLarge"][0]["notebookId"], "nb-big");
+        assert_eq!(status["blockedTooLarge"][0]["title"], "Shared");
+        let batch = session.prepare_sync_batch().unwrap();
+        assert!(
+            batch.local_docs.iter().all(|d| d.notebook_id != "nb-big"),
+            "unchanged oversized notebook is not uploaded again"
+        );
+        assert_eq!(session.pending_sync_bytes_estimate(), 0);
+
+        edit_slot(&mut session, "nb-big", |d| add_text(d, 1, "trimmed"));
+        let batch = session.prepare_sync_batch().unwrap();
+        assert!(batch.local_docs.iter().any(|d| d.notebook_id == "nb-big"));
     }
 
     #[test]

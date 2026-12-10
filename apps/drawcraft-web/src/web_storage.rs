@@ -25,7 +25,6 @@ extern "C" {
     async fn estimate() -> Result<JsValue, JsValue>;
 }
 
-const RETRY_DELAY_MS: i32 = 5_000;
 const LEGACY_LOCAL_STORAGE_KEY: &str = "drawcraft_workspace_v1";
 
 fn js_error(value: &JsValue) -> StorageError {
@@ -146,11 +145,13 @@ impl WebStorage {
         let Some(window) = web_sys::window() else {
             return;
         };
+        // 1 s, doubling to 32 s while writes keep failing (see RetryBackoff).
+        let delay_ms = i32::try_from(self.controller.borrow().retry_delay_ms()).unwrap_or(i32::MAX);
         let this = self.clone();
         let callback = wasm_bindgen::closure::Closure::once_into_js(move || this.pump());
         let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
             callback.unchecked_ref(),
-            RETRY_DELAY_MS,
+            delay_ms,
         );
     }
 }

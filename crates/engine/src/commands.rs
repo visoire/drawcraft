@@ -6074,6 +6074,12 @@ fn cmd_sync_status(session: &Session) -> Result<Value, EngineError> {
         "cloudPendingChanges": session.cloud_pending_changes_count(),
         "lastSyncAtMs": summary.last_sync_at_ms,
         "lastError": summary.last_error,
+        "blockedTooLarge": session
+            .blocked_too_large_notebooks()
+            .into_iter()
+            .map(|(id, title)| json!({ "notebookId": id, "title": title }))
+            .collect::<Vec<_>>(),
+        "pendingSyncBytes": session.pending_sync_bytes_estimate(),
     }))
 }
 

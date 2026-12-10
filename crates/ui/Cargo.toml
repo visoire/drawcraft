@@ -15,6 +15,7 @@ drawcraft-engine.workspace = true
 drawcraft-format.workspace = true
 drawcraft-sync-protocol.workspace = true
 drawcraft-sync.workspace = true
+drawcraft-storage.workspace = true
 egui.workspace = true
 egui_extras.workspace = true
 eframe.workspace = true

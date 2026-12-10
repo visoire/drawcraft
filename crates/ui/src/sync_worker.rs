@@ -24,8 +24,6 @@ use drawcraft_sync_protocol::{
 
 use crate::DrawCraftApp;
 
-const AUTO_SYNC_DEBOUNCE_MS: f64 = 8_000.0;
-const AUTO_SYNC_IDLE_PULL_MS: f64 = 60_000.0;
 const DISCOVERY_REPORT_INTERVAL_MS: f64 = 45_000.0;
 /// Retry delay while syncing succeeds (reset value of `next_retry_delay_ms`).
 const HEALTHY_RETRY_DELAY_MS: f64 = 15_000.0;
@@ -609,19 +607,26 @@ pub(crate) fn poll_and_tick(app: &mut DrawCraftApp, ctx: &egui::Context, now_ui_
 
     let elapsed_since_last = now_ui_ms - app.sync_worker.last_attempt_ui_ms;
     let should_startup_sync = !app.sync_worker.startup_sync_queued;
-    let has_dirty_ready = app.session.last_dirty_at_ms().is_some_and(|dirty_wall_ms| {
-        now_unix_ms() - dirty_wall_ms >= AUTO_SYNC_DEBOUNCE_MS as i64
-            && elapsed_since_last
-                >= app
-                    .sync_worker
-                    .next_retry_delay_ms
-                    .min(AUTO_SYNC_DEBOUNCE_MS)
+    // Small edits go up quickly; large uploads wait a little longer so a burst is sent once.
+    let debounce_ms = app.session.last_dirty_at_ms().map(|_| {
+        drawcraft_sync::schedule::next_delay_ms(app.session.pending_sync_bytes_estimate(), false)
+            as f64
     });
-    if app.session.last_dirty_at_ms().is_some() && !has_dirty_ready {
-        ctx.request_repaint_after(Duration::from_secs(4));
+    let has_dirty_ready = app.session.last_dirty_at_ms().zip(debounce_ms).is_some_and(
+        |(dirty_wall_ms, debounce_ms)| {
+            now_unix_ms() - dirty_wall_ms >= debounce_ms as i64
+                && elapsed_since_last >= app.sync_worker.next_retry_delay_ms.min(debounce_ms)
+        },
+    );
+    if let Some(debounce_ms) = debounce_ms
+        && !has_dirty_ready
+    {
+        ctx.request_repaint_after(Duration::from_millis(debounce_ms as u64 / 2));
     }
-    let periodic_pull =
-        elapsed_since_last >= AUTO_SYNC_IDLE_PULL_MS.max(app.sync_worker.next_retry_delay_ms);
+    // The fallback pull keeps its slow pace while edits are pending too; those sync through
+    // the debounce above.
+    let idle_pull_ms = drawcraft_sync::schedule::next_delay_ms(0, true) as f64;
+    let periodic_pull = elapsed_since_last >= idle_pull_ms.max(app.sync_worker.next_retry_delay_ms);
 
     // Live changes sync at once while syncing is healthy; after failures they wait for the
     // regular backoff, so a failing sync never turns into a tight loop.

@@ -2,7 +2,8 @@
 //! browser API so it is unit-tested natively. `web_storage.rs` connects it to OPFS / IndexedDB.
 
 use drawcraft_storage::{
-    Budget, FlushBatch, FlushId, FlushOutcome, SaveStatus, StorageError, StorageKey, TierStore,
+    Budget, FlushBatch, FlushId, FlushOutcome, RetryBackoff, SaveStatus, StorageError, StorageKey,
+    TierStore,
 };
 use drawcraft_ui::StorageIndicator;
 
@@ -38,6 +39,8 @@ pub struct StorageController {
     key: StorageKey,
     last_error: Option<StorageError>,
     backend: String,
+    backoff: RetryBackoff,
+    pending_retry_ms: Option<u32>,
 }
 
 impl StorageController {
@@ -49,6 +52,8 @@ impl StorageController {
             key,
             last_error: None,
             backend: backend.to_string(),
+            backoff: RetryBackoff::default(),
+            pending_retry_ms: None,
         };
         if backend == "none" {
             ctl.last_error = Some(StorageError::Backend(
@@ -106,17 +111,28 @@ impl StorageController {
         self.store.begin_flush()
     }
 
-    /// Step two: applies adapter results. Returns `true` when something must be retried.
+    /// Step two: applies adapter results. Returns `true` when something must be retried
+    /// (after [`Self::retry_delay_ms`]).
     pub fn finish(&mut self, id: FlushId, outcomes: Vec<FlushOutcome>) -> bool {
         let report = self.store.complete_flush(id, outcomes);
         if let Some((_, _, err)) = report.retry.into_iter().next() {
             self.last_error = Some(err);
+            self.pending_retry_ms = Some(self.backoff.on_failure());
             return true;
         }
         if !report.saved.is_empty() || !report.superseded.is_empty() {
             self.last_error = None;
+            self.backoff.on_success();
         }
+        self.pending_retry_ms = None;
         false
+    }
+
+    /// Wait before retrying the last failed flush: 1 s, doubling to 32 s while writes keep
+    /// failing, back to 1 s after a successful write.
+    #[must_use]
+    pub fn retry_delay_ms(&self) -> u32 {
+        self.pending_retry_ms.unwrap_or(self.backoff.peek_ms())
     }
 
     /// `true` while an accepted write waits to be (or is being) persisted.
@@ -233,6 +249,28 @@ mod tests {
         let retry = c.next_batch().unwrap();
         assert!(!c.finish(retry.id, ok(&retry)));
         assert_eq!(c.indicator(), StorageIndicator::Saved);
+    }
+
+    #[test]
+    fn failed_flushes_retry_after_a_growing_delay_that_resets_on_success() {
+        let mut c = StorageController::new(small(), "opfs").unwrap();
+        c.save(vec![1; 50]);
+        let mut delays = Vec::new();
+        for _ in 0..4 {
+            let batch = c.next_batch().unwrap();
+            assert!(c.finish(
+                batch.id,
+                failing(&batch, StorageError::Backend("locked".into()))
+            ));
+            delays.push(c.retry_delay_ms());
+        }
+        assert_eq!(delays, vec![1_000, 2_000, 4_000, 8_000]);
+        let batch = c.next_batch().unwrap();
+        assert!(!c.finish(batch.id, ok(&batch)));
+        c.save(vec![2; 50]);
+        let batch = c.next_batch().unwrap();
+        assert!(c.finish(batch.id, failing(&batch, StorageError::QuotaExceeded)));
+        assert_eq!(c.retry_delay_ms(), 1_000, "success resets the backoff");
     }
 
     #[test]

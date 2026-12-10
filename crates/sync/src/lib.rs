@@ -14,13 +14,15 @@ pub mod client;
 pub mod engine;
 pub mod live;
 pub mod merge;
+pub mod schedule;
 pub mod store;
 pub mod types;
 
 pub use client::SyncHttpClient;
 pub use engine::{
     SyncCycleDriver, build_conflict_preview_if_needed, build_prune_to_local_request,
-    make_conflict_title, outcome_from_full_pull, run_sync_cycle, run_sync_cycle_keep_local,
+    is_payload_too_large, make_conflict_title, outcome_from_full_pull, run_sync_cycle,
+    run_sync_cycle_keep_local,
 };
 pub use live::{LiveWaitBackoff, RemoteWatermark, server_supports_live_wait};
 pub use merge::{
