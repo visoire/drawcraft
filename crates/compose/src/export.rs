@@ -1797,6 +1797,7 @@ fn build_pdf_backdrop_entry(
             pixel_width: rendered.width,
             pixel_height: rendered.height,
             png_bytes: Arc::new(Vec::new()),
+            ..Default::default()
         },
     }
 }
@@ -1941,6 +1942,7 @@ fn render_grouped_pdf_backdrops(
                 pixel_width: out_w,
                 pixel_height: out_h,
                 png_bytes: Arc::new(Vec::new()),
+                ..Default::default()
             },
         });
     }
@@ -2404,6 +2406,7 @@ mod tests {
             pixel_width: 2,
             pixel_height: 2,
             png_bytes: Arc::new(png_bytes),
+            ..Default::default()
         }));
 
         let svg = render_document_svg(&doc);

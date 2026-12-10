@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use drawcraft_color::Color;
+use drawcraft_compose::svg;
 use drawcraft_compose::{
     PdfDocumentSummary, PdfError, PdfPageRenderer, RenderedPdfPage, export_notebook_pdf,
     export_notebook_pdf_pages, inspect_pdf, render_document, render_document_svg,
@@ -17,8 +18,8 @@ use drawcraft_doc::{
     InkStroke, LibrarySortBy, LibraryViewMode, MAX_CUSTOM_PRESETS, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES,
     MAX_CUSTOM_TEMPLATE_PDF_BYTES, MAX_CUSTOM_TEMPLATES, MAX_ELEMENT_IMAGES, MAX_ELEMENT_NAME_LEN,
     MAX_ELEMENT_SHAPES, MAX_ELEMENT_STROKES, MAX_ELEMENT_TEXTS, MAX_IMAGE_PNG_BYTES,
-    MAX_LIBRARY_FOLDERS, MAX_LIBRARY_TAG_COLORS, MAX_PAGE_IMAGE_BYTES, MAX_PAGE_IMAGES,
-    MAX_PAGE_SHAPES, MAX_PAGE_TEXT_CHARS, MAX_PAGE_TEXT_ITEMS, MAX_PALETTE_COLORS,
+    MAX_IMAGE_SVG_BYTES, MAX_LIBRARY_FOLDERS, MAX_LIBRARY_TAG_COLORS, MAX_PAGE_IMAGE_BYTES,
+    MAX_PAGE_IMAGES, MAX_PAGE_SHAPES, MAX_PAGE_TEXT_CHARS, MAX_PAGE_TEXT_ITEMS, MAX_PALETTE_COLORS,
     MAX_PALETTE_PRESETS, MAX_POLYGON_VERTICES, MAX_SAVED_ELEMENTS, MAX_STYLE_FAVORITES,
     MAX_TEXT_CHARS, NotebookCover, NotebookPage, NotebookPreset, PageImage, PageOrientation,
     PageResolutionPreset, PageSelectionClipboard, PaletteTarget, PaperColor, PaperTemplate,
@@ -287,6 +288,11 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Update the position, size, or rotation of a placed page image",
     },
     CommandSpec {
+        id: "image.insertSvg",
+        label: "Insert Vector Image",
+        description: "Check SVG markup and place it as a vector image on the active page",
+    },
+    CommandSpec {
         id: "selection.transform",
         label: "Transform Selection",
         description: "Move, rotate, or resize selected page objects",
@@ -435,6 +441,16 @@ const COMMANDS: &[CommandSpec] = &[
         id: "selection.duplicate",
         label: "Duplicate Selection",
         description: "Duplicate any selected objects in place with a clean offset",
+    },
+    CommandSpec {
+        id: "selection.group",
+        label: "Group",
+        description: "Group the selected objects so they select and move together",
+    },
+    CommandSpec {
+        id: "selection.ungroup",
+        label: "Ungroup",
+        description: "Split every group touched by the selection back into single objects",
     },
     CommandSpec {
         id: "element.save",
@@ -711,6 +727,20 @@ struct InsertImageParams {
     height: Option<f64>,
     #[serde(default)]
     angle_degrees: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct InsertSvgParams {
+    /// SVG markup as text; alternatively `bytes` / `base64_bytes` (also `.svgz`).
+    #[serde(default)]
+    svg: Option<String>,
+    #[serde(flatten)]
+    image: InsertImageParams,
+}
+
+#[derive(Deserialize)]
+struct GroupSelectionParams {
+    targets: Vec<TransformTarget>,
 }
 
 #[derive(Deserialize)]
@@ -1258,6 +1288,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "shape.update" => cmd_shape_update(session, id, params),
         "image.insert" => cmd_image_insert(session, id, params),
         "image.update" => cmd_image_update(session, id, params),
+        "image.insertSvg" => cmd_image_insert_svg(session, id, params),
         "selection.transform" => cmd_transform_selection(session, id, params),
         "selection.update" => cmd_update_selection(session, id, params),
         "selection.delete" => cmd_delete_selection(session, id, params),
@@ -1267,6 +1298,8 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "selection.copy" => cmd_selection_copy(session, id, params),
         "selection.paste" => cmd_selection_paste(session, id, params),
         "selection.duplicate" => cmd_selection_duplicate(session, id, params),
+        "selection.group" => cmd_selection_group(session, id, params),
+        "selection.ungroup" => cmd_selection_ungroup(session, id, params),
         "edit.undo" => cmd_undo(session),
         "edit.redo" => cmd_redo(session),
         "page.clear" => cmd_page_clear(session),
@@ -1483,6 +1516,7 @@ fn cmd_text_insert(session: &mut Session, id: &str, params: &Value) -> Result<Va
         link_url,
         alignment: p.alignment.unwrap_or_default(),
         spans: p.spans.unwrap_or_default(),
+        ..Default::default()
     }
     .sanitized();
     if item.text.trim().is_empty() {
@@ -1719,6 +1753,7 @@ fn cmd_shape_insert(session: &mut Session, id: &str, params: &Value) -> Result<V
         fill_color: p.fill_color,
         line_style: p.line_style.unwrap_or_default(),
         points,
+        ..Default::default()
     }
     .sanitized();
 
@@ -1986,15 +2021,7 @@ fn cmd_image_insert(session: &mut Session, id: &str, params: &Value) -> Result<V
     }
     let raw_bytes = extract_image_raw_bytes(id, &p)?;
     let (px_w, px_h, png_bytes) = decode_and_normalize_image(id, &raw_bytes)?;
-    let used_bytes: usize = session
-        .doc
-        .images
-        .iter()
-        .map(|img| img.png_bytes.len())
-        .sum();
-    if used_bytes.saturating_add(png_bytes.len()) > MAX_PAGE_IMAGE_BYTES {
-        return Err(invalid(id, "active page total image payload limit reached"));
-    }
+    ensure_page_image_budget(session, id, png_bytes.len())?;
     let (x, y, width, height) = resolve_image_placement(&session.doc, px_w, px_h, &p, id)?;
     let image = PageImage {
         x,
@@ -2005,20 +2032,292 @@ fn cmd_image_insert(session: &mut Session, id: &str, params: &Value) -> Result<V
         pixel_width: px_w,
         pixel_height: px_h,
         png_bytes: Arc::new(png_bytes),
+        ..Default::default()
     }
     .sanitized();
+    Ok(commit_new_image(session, image, "Insert Image"))
+}
 
+/// Refuses an image that would push the active page past [`MAX_PAGE_IMAGE_BYTES`] (PNG and SVG
+/// payloads together).
+fn ensure_page_image_budget(
+    session: &Session,
+    id: &str,
+    new_bytes: usize,
+) -> Result<(), EngineError> {
+    let used_bytes: usize = session
+        .doc
+        .images
+        .iter()
+        .map(|img| img.payload_byte_len())
+        .sum();
+    if used_bytes.saturating_add(new_bytes) > MAX_PAGE_IMAGE_BYTES {
+        return Err(invalid(id, "active page total image payload limit reached"));
+    }
+    Ok(())
+}
+
+fn commit_new_image(session: &mut Session, image: PageImage, label: &str) -> Value {
     let before = Arc::clone(&session.doc);
     let mut next = (*session.doc).clone();
     next.images.push(Arc::new(image));
     next.sync_active_to_pages();
     let image_count = next.images.len();
     let image_index = image_count.saturating_sub(1);
-    session.history.record("Insert Image", before);
+    session.history.record(label, before);
     session.doc = Arc::new(next);
     session.mark_active_dirty();
     session.bump_revision();
-    Ok(json!({ "imageIndex": image_index, "imageCount": image_count }))
+    json!({ "imageIndex": image_index, "imageCount": image_count })
+}
+
+/// Longest side of the PNG preview stored next to the SVG markup.
+const SVG_PREVIEW_MAX_DIM: u32 = 1024;
+
+fn cmd_image_insert_svg(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: InsertSvgParams = parse_params(id, params)?;
+    if session.doc.images.len() >= MAX_PAGE_IMAGES {
+        return Err(invalid(id, "active page image limit reached"));
+    }
+    let raw_bytes = match p.svg {
+        Some(text) => text.into_bytes(),
+        None => extract_image_raw_bytes(id, &p.image)?,
+    };
+    let info = svg::normalize_and_validate_svg(&raw_bytes, MAX_IMAGE_SVG_BYTES)
+        .map_err(|e| invalid(id, e.to_string()))?;
+    let (px_w, px_h) = svg::svg_preview_size(
+        info.intrinsic_width,
+        info.intrinsic_height,
+        SVG_PREVIEW_MAX_DIM,
+    );
+    let rgba = svg::render_svg_to_rgba_unmultiplied(&info.svg_bytes, px_w, px_h)
+        .ok_or_else(|| invalid(id, "SVG could not be rendered"))?;
+    let png_bytes = drawcraft_raster::png_encode(px_w, px_h, &rgba)
+        .map_err(|e| invalid(id, format!("failed to encode PNG preview: {e}")))?;
+    ensure_page_image_budget(
+        session,
+        id,
+        png_bytes.len().saturating_add(info.svg_bytes.len()),
+    )?;
+    let natural = |v: f64| v.round().clamp(1.0, 8192.0) as u32;
+    let (x, y, width, height) = resolve_image_placement(
+        &session.doc,
+        natural(info.intrinsic_width),
+        natural(info.intrinsic_height),
+        &p.image,
+        id,
+    )?;
+    let image = PageImage {
+        x,
+        y,
+        width,
+        height,
+        angle_degrees: p.image.angle_degrees.unwrap_or(0.0),
+        pixel_width: px_w,
+        pixel_height: px_h,
+        png_bytes: Arc::new(png_bytes),
+        svg_bytes: Arc::new(info.svg_bytes),
+        ..Default::default()
+    }
+    .sanitized();
+    Ok(commit_new_image(session, image, "Insert Vector Image"))
+}
+
+/// Active-page list indices of a validated selection.
+#[derive(Default)]
+struct SelectedIndices {
+    strokes: Vec<usize>,
+    texts: Vec<usize>,
+    shapes: Vec<usize>,
+    images: Vec<usize>,
+}
+
+/// Validates `targets` against the active page (no duplicates, every object exists).
+fn select_targets(
+    doc: &Document,
+    id: &str,
+    targets: &[TransformTarget],
+    min: usize,
+) -> Result<SelectedIndices, EngineError> {
+    if targets.len() < min || targets.len() > 8192 {
+        return Err(invalid(
+            id,
+            format!("selection must contain between {min} and 8192 objects"),
+        ));
+    }
+    let stroke_indexes: HashMap<_, _> = doc
+        .strokes
+        .iter()
+        .enumerate()
+        .map(|(index, stroke)| (stroke.id, index))
+        .collect();
+    let mut seen = HashSet::with_capacity(targets.len());
+    let mut out = SelectedIndices::default();
+    for &target in targets {
+        if !seen.insert(target) {
+            return Err(invalid(id, "selection contains a duplicate object"));
+        }
+        let (list, index, len) = match target {
+            TransformTarget::Stroke { id: sid } => match stroke_indexes.get(&sid) {
+                Some(&index) => (&mut out.strokes, index, doc.strokes.len()),
+                None => (&mut out.strokes, usize::MAX, 0),
+            },
+            TransformTarget::Text { index } => (&mut out.texts, index, doc.texts.len()),
+            TransformTarget::Shape { index } => (&mut out.shapes, index, doc.shapes.len()),
+            TransformTarget::Image { index } => (&mut out.images, index, doc.images.len()),
+        };
+        if index >= len {
+            return Err(invalid(
+                id,
+                "a selected object no longer exists on the active page",
+            ));
+        }
+        list.push(index);
+    }
+    Ok(out)
+}
+
+/// Applies `f(group_id)` to every element of the active page and returns how many changed.
+fn map_group_ids(
+    doc: &mut Document,
+    sel: Option<&SelectedIndices>,
+    f: impl Fn(u64) -> u64,
+) -> usize {
+    fn apply<T: Clone>(
+        items: &mut [Arc<T>],
+        only: Option<&[usize]>,
+        get: impl Fn(&T) -> u64,
+        set: impl Fn(&mut T, u64),
+        f: &impl Fn(u64) -> u64,
+    ) -> usize {
+        let mut changed = 0;
+        let mut update = |item: &mut Arc<T>| {
+            let next = f(get(item));
+            if next != get(item) {
+                set(Arc::make_mut(item), next);
+                changed += 1;
+            }
+        };
+        match only {
+            // Selected indices only (validated and unique), never a scan per element.
+            Some(indices) => {
+                for &index in indices {
+                    if let Some(item) = items.get_mut(index) {
+                        update(item);
+                    }
+                }
+            }
+            None => items.iter_mut().for_each(update),
+        }
+        changed
+    }
+    apply(
+        &mut doc.strokes,
+        sel.map(|s| s.strokes.as_slice()),
+        |s| s.group_id,
+        |s, g| s.group_id = g,
+        &f,
+    ) + apply(
+        &mut doc.texts,
+        sel.map(|s| s.texts.as_slice()),
+        |t| t.group_id,
+        |t, g| t.group_id = g,
+        &f,
+    ) + apply(
+        &mut doc.shapes,
+        sel.map(|s| s.shapes.as_slice()),
+        |s| s.group_id,
+        |s, g| s.group_id = g,
+        &f,
+    ) + apply(
+        &mut doc.images,
+        sel.map(|s| s.images.as_slice()),
+        |im| im.group_id,
+        |im, g| im.group_id = g,
+        &f,
+    )
+}
+
+fn max_group_id(doc: &Document) -> u64 {
+    let strokes = doc.strokes.iter().map(|s| s.group_id);
+    let texts = doc.texts.iter().map(|t| t.group_id);
+    let shapes = doc.shapes.iter().map(|s| s.group_id);
+    let images = doc.images.iter().map(|im| im.group_id);
+    strokes
+        .chain(texts)
+        .chain(shapes)
+        .chain(images)
+        .max()
+        .unwrap_or(0)
+}
+
+fn commit_group_change(session: &mut Session, next: Document, label: &str) {
+    let before = Arc::clone(&session.doc);
+    let mut next = next;
+    next.sync_active_to_pages();
+    session.history.record(label, before);
+    session.doc = Arc::new(next);
+    session.mark_active_dirty();
+    session.bump_revision();
+}
+
+fn cmd_selection_group(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: GroupSelectionParams = parse_params(id, params)?;
+    let sel = select_targets(&session.doc, id, &p.targets, 2)?;
+    let group_id = max_group_id(&session.doc).saturating_add(1);
+    if group_id == u64::MAX {
+        return Err(invalid(id, "no free group id on the active page"));
+    }
+    let mut next = (*session.doc).clone();
+    map_group_ids(&mut next, Some(&sel), |_| group_id);
+    commit_group_change(session, next, "Group");
+    Ok(json!({ "groupId": group_id, "count": p.targets.len() }))
+}
+
+fn cmd_selection_ungroup(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: GroupSelectionParams = parse_params(id, params)?;
+    let sel = select_targets(&session.doc, id, &p.targets, 1)?;
+    let doc = &session.doc;
+    let groups: HashSet<u64> = sel
+        .strokes
+        .iter()
+        .filter_map(|&i| doc.strokes.get(i).map(|s| s.group_id))
+        .chain(
+            sel.texts
+                .iter()
+                .filter_map(|&i| doc.texts.get(i).map(|t| t.group_id)),
+        )
+        .chain(
+            sel.shapes
+                .iter()
+                .filter_map(|&i| doc.shapes.get(i).map(|s| s.group_id)),
+        )
+        .chain(
+            sel.images
+                .iter()
+                .filter_map(|&i| doc.images.get(i).map(|im| im.group_id)),
+        )
+        .filter(|&g| g != 0)
+        .collect();
+    if groups.is_empty() {
+        return Ok(json!({ "ungroupedCount": 0 }));
+    }
+    let mut next = (*session.doc).clone();
+    let changed = map_group_ids(&mut next, None, |g| if groups.contains(&g) { 0 } else { g });
+    commit_group_change(session, next, "Ungroup");
+    Ok(json!({ "ungroupedCount": changed }))
 }
 
 fn cmd_image_update(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {

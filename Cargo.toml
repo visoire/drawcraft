@@ -77,6 +77,8 @@ egui = { version = "0.37", default-features = false, features = ["default_fonts"
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 winit = { version = "0.30", default-features = false, features = ["wayland-dlopen", "wayland-csd-adwaita"] }
 hayro = "0.9"
+# Vector page images: no text or raster-image features, so no new crates (all already in the lockfile).
+resvg = { version = "0.45.1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico", "webp", "gif", "tiff", "tga", "pnm", "qoi"] }
 # Self-hosted sync server only (`apps/drawcraft-server`; never below L6, see xtask layers).
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }

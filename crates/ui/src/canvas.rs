@@ -7918,6 +7918,7 @@ fn paint_shape_preview(
         fill_color,
         line_style: app.view.shape_line_style,
         points: Vec::new(),
+        ..Default::default()
     };
     let (auto_contrast, eff_paper_color) = crate::effective_doc_ink_context(app);
     let color = eff_paper_color.resolve_ink_color(
@@ -12752,6 +12753,7 @@ mod tests {
                 Point::new(310.0, 210.0),
                 Point::new(190.0, 210.0),
             ],
+            ..Default::default()
         }));
         next.shapes.push(Arc::new(GeometricShape {
             kind: drawcraft_doc::ShapeKind::Rectangle,
@@ -12766,6 +12768,7 @@ mod tests {
             fill_color: Some(drawcraft_color::Color::from_rgba8(245, 225, 195, 180)),
             line_style: drawcraft_doc::ShapeLineStyle::Solid,
             points: Vec::new(),
+            ..Default::default()
         }));
         next.shapes.push(Arc::new(GeometricShape {
             kind: drawcraft_doc::ShapeKind::Line,
@@ -12780,6 +12783,7 @@ mod tests {
             fill_color: None,
             line_style: drawcraft_doc::ShapeLineStyle::Dashed,
             points: Vec::new(),
+            ..Default::default()
         }));
         // Off-screen shape exercises broadphase culling and `rect_contains_rect` pan checks.
         next.shapes.push(Arc::new(GeometricShape {
@@ -12795,6 +12799,7 @@ mod tests {
             fill_color: None,
             line_style: drawcraft_doc::ShapeLineStyle::Solid,
             points: Vec::new(),
+            ..Default::default()
         }));
         next.sync_active_to_pages();
         app.session.doc = Arc::new(next);
@@ -12850,6 +12855,7 @@ mod tests {
                 Point::new(100.0, 100.0),
                 Point::new(0.0, 100.0),
             ],
+            ..Default::default()
         };
         for item in
             std::iter::once(&rounded_rect).chain(app.session.doc.shapes.iter().map(AsRef::as_ref))

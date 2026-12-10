@@ -68,6 +68,10 @@ fn pcraft_0_10_0_with_z_order_groups_and_svg_loads() {
     // Tag 9 is z-order in this file, never study items.
     assert!(page.study_tapes.is_empty());
     assert!(doc.flashcards.is_empty());
+    // Since 1.1 the layer data and the SVG are kept instead of dropped.
+    assert!(page.strokes.iter().any(|s| s.z_order != 0), "z-order kept");
+    assert!(page.strokes.iter().any(|s| s.group_id != 0), "groups kept");
+    assert!(page.images[0].is_svg(), "image SVG kept");
 }
 
 #[test]
@@ -113,7 +117,8 @@ fn known_container_sub_tag_with_z_order_payload_loads() {
     // strokes: 1 entry (index 0, z 5); texts, shapes, images: 0 entries.
     payload.extend([1, 0, 5, 0, 0, 0]);
     raw.extend(container(32, &payload));
-    load_document_bytes(&pack(header, &raw)).expect("z-order container");
+    let doc = load_document_bytes(&pack(header, &raw)).expect("z-order container");
+    assert_eq!(doc.pages[0].strokes[0].z_order, 5);
 }
 
 #[test]
@@ -140,4 +145,80 @@ fn hostile_containers_are_rejected() {
     let mut bare = raw;
     bare.extend([10, 0, 0, 0, 0]);
     assert!(load_document_bytes(&pack(header, &bare)).is_err());
+}
+
+fn layered_doc() -> drawcraft_doc::Document {
+    use std::sync::Arc;
+    let mut doc = load_document_bytes(V100_PLAIN).unwrap();
+    let page = &mut doc.pages[0];
+    let stroke = Arc::make_mut(&mut page.strokes[0]);
+    stroke.z_order = 4;
+    stroke.group_id = 9;
+    page.shapes.push(Arc::new(drawcraft_doc::GeometricShape {
+        is_highlighter: true,
+        group_id: 9,
+        z_order: 1,
+        ..Default::default()
+    }));
+    page.texts.push(Arc::new(drawcraft_doc::TextItem {
+        text: "label".to_string(),
+        z_order: 7,
+        ..Default::default()
+    }));
+    page.images.push(Arc::new(drawcraft_doc::PageImage {
+        png_bytes: Arc::new(vec![0x89, b'P', b'N', b'G']),
+        svg_bytes: Arc::new(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()),
+        z_order: 2,
+        ..Default::default()
+    }));
+    doc.load_active_from_pages();
+    doc
+}
+
+#[test]
+fn groups_draw_order_svg_and_highlighter_shapes_roundtrip() {
+    let doc = layered_doc();
+    let bytes = save_document_bytes(&doc).unwrap();
+    let back = load_document_bytes(&bytes).unwrap();
+    let page = &back.pages[0];
+    assert_eq!((page.strokes[0].z_order, page.strokes[0].group_id), (4, 9));
+    assert!(page.shapes[0].is_highlighter);
+    assert_eq!((page.shapes[0].z_order, page.shapes[0].group_id), (1, 9));
+    assert_eq!(page.texts[0].z_order, 7);
+    assert_eq!(page.images[0].z_order, 2);
+    assert_eq!(page.images[0].svg_bytes, doc.pages[0].images[0].svg_bytes);
+    // Stable: a second save writes the same bytes.
+    assert_eq!(save_document_bytes(&back).unwrap(), bytes);
+}
+
+#[test]
+fn highlighter_shapes_alone_need_no_container_block() {
+    use std::sync::Arc;
+    let mut doc = load_document_bytes(V100_PLAIN).unwrap();
+    doc.pages[0]
+        .shapes
+        .push(Arc::new(drawcraft_doc::GeometricShape {
+            is_highlighter: true,
+            ..Default::default()
+        }));
+    doc.load_active_from_pages();
+    let (_, raw) = unpack(&save_document_bytes(&doc).unwrap());
+    // The flag lives in the existing shape block, which v1.0.0 readers already accept.
+    let (_, plain_raw) = unpack(V100_PLAIN);
+    assert!(raw.len() > plain_raw.len());
+    let back = load_document_bytes(&save_document_bytes(&doc).unwrap()).unwrap();
+    assert!(back.pages[0].shapes[0].is_highlighter);
+}
+
+#[test]
+fn layer_entries_out_of_range_are_rejected() {
+    let (header, mut raw) = unpack(V100_PLAIN);
+    // strokes: 1 entry pointing at index 3 on a page with one stroke.
+    raw.extend(container(33, &[1, 3, 5, 0, 0, 0]));
+    assert!(load_document_bytes(&pack(header, &raw)).is_err());
+
+    let (header, mut raw) = unpack(V100_PLAIN);
+    // image SVG entry on a page without images.
+    raw.extend(container(34, &[1, 0, 1, b'<']));
+    assert!(load_document_bytes(&pack(header, &raw)).is_err());
 }

@@ -901,12 +901,43 @@ fn hash_page_study_tapes_into<H: HashSink + ?Sized>(hasher: &mut H, page: &Noteb
     }
 }
 
+/// Draw order and groups of strokes and images plus image SVG markup (scheme 3). Shapes and
+/// texts carry their layer values in their serialized form (base block). Emitted only when a
+/// value is set, so pages from before these fields keep their hash.
+fn hash_page_layers_into<H: HashSink + ?Sized>(hasher: &mut H, page: &NotebookPage) {
+    let strokes_layered = page
+        .strokes
+        .iter()
+        .any(|s| s.z_order != 0 || s.group_id != 0);
+    let images_layered = page
+        .images
+        .iter()
+        .any(|i| i.z_order != 0 || i.group_id != 0 || !i.svg_bytes.is_empty());
+    if !strokes_layered && !images_layered {
+        return;
+    }
+    hasher.put(&[0xDB]);
+    hasher.put(&(page.strokes.len() as u64).to_le_bytes());
+    for stroke in &page.strokes {
+        hasher.put(&stroke.z_order.to_le_bytes());
+        hasher.put(&stroke.group_id.to_le_bytes());
+    }
+    hasher.put(&(page.images.len() as u64).to_le_bytes());
+    for img in &page.images {
+        let clean = img.sanitized();
+        hasher.put(&clean.z_order.to_le_bytes());
+        hasher.put(&clean.group_id.to_le_bytes());
+        hash_len_bytes(hasher, &clean.svg_bytes);
+    }
+}
+
 /// Full page content for hash scheme 3. Every block after the scheme-2 base is only emitted
 /// when it carries data, so pages without the newer elements keep a stable encoding.
 fn hash_page_v3_into<H: HashSink + ?Sized>(hasher: &mut H, page: &NotebookPage) {
     hash_page_base_into(hasher, page);
     hash_page_images_into(hasher, page);
     hash_page_study_tapes_into(hasher, page);
+    hash_page_layers_into(hasher, page);
 }
 
 fn hash_pdf_documents_into<H: HashSink + ?Sized>(hasher: &mut H, doc: &Document) {

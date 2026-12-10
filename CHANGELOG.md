@@ -4,6 +4,35 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+Planned as 1.1.0: self-hosted sync, three-way merge and live sync, plus groups, draw order and vector images in the document model.
+
+### Added
+- Self-hosted sync server `drawcraft-server` (headless): accounts, notebooks, folders, preferences and account trash, with admin commands `status`, `users`, `reset-password`, `delete-user`, `restore-user`, `cleanup-trash` and `migrate`.
+- Live sync: on a DrawCraft server, clients long-poll for changes and pull about a second after another device pushes; older servers keep the regular polling.
+- Three-way merge: edits on different pages, or to different elements or text lines of one page, merge without a conflict copy. A conflict copy is kept only when the same element changed on both sides or the stored ancestor is damaged. The server announces `merge_v1`.
+- `profile.forgetServerAccount` removes the local copy of a server account; without `confirm` it only reports unsynced changes.
+- `sync.status` reports `blockedTooLarge` (notebooks the server refused as too large) and `pendingSyncBytes`.
+- Groups and draw order for strokes, text, shapes and images, with the commands `selection.group` and `selection.ungroup` (undoable). Groups survive a merge in which the other device moved a member.
+- Vector images: `image.insertSvg` checks SVG or SVGZ markup and stores it together with a PNG preview.
+- Shapes can be marked as highlighter shapes (`is_highlighter`); the flag is saved and synced. Highlighter rendering in exports follows later.
+- `.pcraft` files from the sibling project (0.9.6 and later) open with their draw order, groups and image SVGs.
+
+### Changed
+- Content hash scheme 3 covers every synced field; clients and server negotiate it with the `x-drawcraft-hash-scheme` header, and DrawCraft 1.0 clients keep scheme 2. After the update, notebooks with images, reveal tapes or flashcards upload once; other unchanged notebooks stay in sync without an upload.
+- Sync pacing depends on the pending upload size (1.5 s, 3.5 s from 4 MiB, 6 s from 32 MiB) and pulls every 12 s when idle, replacing the fixed 8 s delay and 60 s pull.
+- A notebook the server refuses as too large is set aside while the rest keeps syncing; it is retried after its next change.
+- Failed writes in web storage and desktop autosave retry after 1 s, doubling up to 32 s and resetting after a success, instead of a fixed delay.
+- Binary files keep new data in a length-prefixed container block that later versions can skip. Files without groups, draw order or vector images stay byte-identical to 1.0.0; files with them cannot be opened by DrawCraft 1.0.0. Highlighter shapes use a spare flag bit that 1.0.0 ignores.
+- Tests: three account-dialog test literals and several test fixtures in `ui`, `compose`, `format` and `sync-protocol` were extended with the new protocol and document fields (no behaviour change); the `.pcraft` and container-tag tests now also assert that draw order, groups and SVGs are kept.
+
+### Fixed
+- Changes to images, reveal tapes and flashcards were never uploaded, because the content hash did not cover them.
+- `.pcraft` files with draw order were rejected or misread as study items.
+- Conflict copy titles no longer stack suffixes.
+
+### Security
+- Server: Argon2id password hashing, refresh-token rotation with reuse detection, rate limits per IP and per account, security headers, request timeouts, CORS `*` only on a loopback bind (otherwise an allowlist), and local account discovery off by default.
+- SVG markup is refused when it contains scripts, event handlers, `foreignObject`, animation, external references, a DTD, more than 64 nesting levels or 200,000 nodes, or exceeds 16 MiB (also after SVGZ inflation). The check runs again before every render, so synced or imported markup is never parsed unchecked.
 ## [1.0.0] - 2026-11-24
 
 First stable release. Renamed from its working title; the primary file format is now `.dcraft` / `.dcraftpkg` (`DCFT` / `DCPK`), and `.scraft`, `.pcraft` and `.ncraft` files still open.

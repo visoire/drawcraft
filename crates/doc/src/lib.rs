@@ -181,6 +181,12 @@ pub struct TextItem {
     /// Span-level rich formatting ranges over `text` UTF-8 byte offsets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spans: Vec<TextSpan>,
+    /// Per-page draw order (`0` = legacy order: the element's position in its list).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub z_order: u64,
+    /// Page-local group membership (`0` = ungrouped).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub group_id: u64,
 }
 
 /// Font families available for page text.
@@ -218,6 +224,8 @@ impl Default for TextItem {
             link_url: None,
             alignment: TextAlignment::Left,
             spans: Vec::new(),
+            z_order: 0,
+            group_id: 0,
         }
     }
 }
@@ -563,6 +571,8 @@ impl TextItem {
             link_url: self.link_url.as_deref().and_then(sanitize_link_url),
             alignment: self.alignment,
             spans,
+            z_order: self.z_order,
+            group_id: self.group_id,
         }
     }
 
@@ -1475,6 +1485,15 @@ pub struct GeometricShape {
     /// Vertices in page coordinates for `ShapeKind::Polygon` prior to `angle_degrees` rotation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<Point>,
+    /// Drawn as a translucent highlighter (below ink, multiplied) instead of a solid outline.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_highlighter: bool,
+    /// Per-page draw order (`0` = legacy order: the element's position in its list).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub z_order: u64,
+    /// Page-local group membership (`0` = ungrouped).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub group_id: u64,
 }
 
 impl Default for GeometricShape {
@@ -1492,6 +1511,9 @@ impl Default for GeometricShape {
             fill_color: None,
             line_style: ShapeLineStyle::Solid,
             points: Vec::new(),
+            is_highlighter: false,
+            z_order: 0,
+            group_id: 0,
         }
     }
 }
@@ -1559,6 +1581,9 @@ impl GeometricShape {
             fill_color: self.fill_color.map(|c| c.sanitized()).filter(|c| c.a > 0.0),
             line_style: self.line_style,
             points,
+            is_highlighter: self.is_highlighter,
+            z_order: self.z_order,
+            group_id: self.group_id,
         }
     }
 
@@ -1766,6 +1791,19 @@ pub const MAX_IMAGE_PNG_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PAGE_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum stored pixel dimension (width or height) for a placed page image.
 pub const MAX_IMAGE_PIXEL_DIM: u32 = 4096;
+/// Maximum SVG markup size for a single placed vector image (16 MiB).
+pub const MAX_IMAGE_SVG_BYTES: usize = 16 * 1024 * 1024;
+
+/// `serde` helper: skip zero layer values so older files stay byte-identical.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+/// `serde` helper: skip empty byte payloads.
+fn arc_bytes_is_empty(bytes: &Arc<Vec<u8>>) -> bool {
+    bytes.is_empty()
+}
 
 /// Encodes arbitrary bytes into standard Base64 without line breaks.
 pub fn base64_encode_bytes(bytes: &[u8]) -> String {
@@ -2022,6 +2060,20 @@ pub struct PageImage {
     pub pixel_height: u32,
     #[serde(with = "arc_base64_bytes")]
     pub png_bytes: Arc<Vec<u8>>,
+    /// Original SVG markup when the image was inserted as a vector graphic. `png_bytes`
+    /// then holds a rendered preview so every renderer and older reader can still show it.
+    #[serde(
+        default,
+        skip_serializing_if = "arc_bytes_is_empty",
+        with = "arc_base64_bytes"
+    )]
+    pub svg_bytes: Arc<Vec<u8>>,
+    /// Per-page draw order (`0` = legacy order: the element's position in its list).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub z_order: u64,
+    /// Page-local group membership (`0` = ungrouped).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub group_id: u64,
 }
 
 impl Default for PageImage {
@@ -2035,12 +2087,27 @@ impl Default for PageImage {
             pixel_width: 1,
             pixel_height: 1,
             png_bytes: Arc::new(Vec::new()),
+            svg_bytes: Arc::new(Vec::new()),
+            z_order: 0,
+            group_id: 0,
         }
     }
 }
 
 impl PageImage {
-    /// Clamps coordinates, dimensions, rotation, and PNG payload bounds.
+    /// `true` when this image keeps vector SVG markup.
+    #[must_use]
+    pub fn is_svg(&self) -> bool {
+        !self.svg_bytes.is_empty()
+    }
+
+    /// Combined stored payload size (`png_bytes` plus `svg_bytes`).
+    #[must_use]
+    pub fn payload_byte_len(&self) -> usize {
+        self.png_bytes.len().saturating_add(self.svg_bytes.len())
+    }
+
+    /// Clamps coordinates, dimensions, rotation, and PNG/SVG payload bounds.
     pub fn sanitized(&self) -> Self {
         let clean_pos = |value: f64| {
             if value.is_finite() {
@@ -2073,6 +2140,13 @@ impl PageImage {
             } else {
                 Arc::clone(&self.png_bytes)
             },
+            svg_bytes: if self.svg_bytes.len() > MAX_IMAGE_SVG_BYTES {
+                Arc::new(Vec::new())
+            } else {
+                Arc::clone(&self.svg_bytes)
+            },
+            z_order: self.z_order,
+            group_id: self.group_id,
         }
     }
 
@@ -4014,6 +4088,10 @@ struct InkStrokeWire {
     smoothed_points: Arc<Vec<StrokeSample>>,
     #[serde(default)]
     bounds: Option<Rect>,
+    #[serde(default)]
+    z_order: u64,
+    #[serde(default)]
+    group_id: u64,
 }
 
 /// One committed ink stroke in a DrawCraft page.
@@ -4026,6 +4104,12 @@ pub struct InkStroke {
     pub smoothed_points: Arc<Vec<StrokeSample>>,
     #[serde(skip_serializing)]
     pub bounds: Rect,
+    /// Per-page draw order (`0` = legacy order: the stroke's position in its list).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub z_order: u64,
+    /// Page-local group membership (`0` = ungrouped).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub group_id: u64,
 }
 
 impl<'de> Deserialize<'de> for InkStroke {
@@ -4044,6 +4128,8 @@ impl<'de> Deserialize<'de> for InkStroke {
             raw_points: wire.raw_points,
             smoothed_points: wire.smoothed_points,
             bounds,
+            z_order: wire.z_order,
+            group_id: wire.group_id,
         })
     }
 }
@@ -4063,7 +4149,17 @@ impl InkStroke {
             raw_points: Arc::new(raw_points),
             smoothed_points: Arc::new(smoothed_points),
             bounds,
+            z_order: 0,
+            group_id: 0,
         }
+    }
+
+    /// Returns this stroke with the layer values (`z_order`, `group_id`) of `other`.
+    #[must_use]
+    pub fn with_layer_of(mut self, other: &Self) -> Self {
+        self.z_order = other.z_order;
+        self.group_id = other.group_id;
+        self
     }
 
     /// Returns a copy with sanitized pen settings and finite point coordinates.
@@ -4111,6 +4207,7 @@ impl InkStroke {
             clean_pts(self.raw_points.as_slice()),
             clean_pts(self.smoothed_points.as_slice()),
         )
+        .with_layer_of(self)
     }
 }
 
@@ -7066,6 +7163,7 @@ fn builtin_image_sticker(id: &str, name: &str, size: f64, png_bytes: &[u8]) -> S
             pixel_width,
             pixel_height,
             png_bytes: Arc::new(png_bytes.to_vec()),
+            ..Default::default()
         }],
     }
 }
@@ -8492,6 +8590,7 @@ mod tests {
             pixel_width: 0,
             pixel_height: 99999,
             png_bytes: Arc::new(vec![137, 80, 78, 71, 13, 10, 26, 10]),
+            ..Default::default()
         };
         let clean = dirty.sanitized();
         assert_eq!(clean.x, 0.0);
@@ -8511,6 +8610,7 @@ mod tests {
             pixel_width: 4,
             pixel_height: 2,
             png_bytes: Arc::new(vec![1, 2, 3, 4, 5]),
+            ..Default::default()
         };
         let b = rotated.bounds();
         assert!((b.x - 130.0).abs() < 1e-6);

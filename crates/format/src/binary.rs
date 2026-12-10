@@ -5,13 +5,14 @@ use drawcraft_color::Color;
 use drawcraft_doc::{
     BufferAveraging, BufferPreprocessor, Document, EmbeddedImageTemplate, EmbeddedPdf, Flashcard,
     GeometricShape, InkStroke, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES, MAX_DOCUMENT_IMAGE_TEMPLATE_BYTES,
-    MAX_DOCUMENT_IMAGE_TEMPLATES, MAX_FLASHCARDS, MAX_IMAGE_PNG_BYTES, MAX_PAGE_IMAGES,
-    MAX_PAGE_SHAPES, MAX_PAGE_TEXT_ITEMS, MAX_POLYGON_VERTICES, MAX_STUDY_TAPES_PER_PAGE,
-    MAX_TAGS_PER_NOTEBOOK, MAX_TEXT_SPANS, NotebookCover, NotebookPage, PageImage, PaperColor,
-    PaperTemplate, PdfPageBackdrop, PenKind, PenSettings, Point, PressureCurve, QuantizedSample,
-    ReviewSchedule, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizerMode, StrokeId,
-    StrokeSample, StudyTapeItem, TextAlignment, TextFont, TextItem, TextSpan, sanitize_folder_path,
-    sanitize_notebook_id, sanitize_notebook_tags, sanitize_template_id,
+    MAX_DOCUMENT_IMAGE_TEMPLATES, MAX_FLASHCARDS, MAX_IMAGE_PNG_BYTES, MAX_IMAGE_SVG_BYTES,
+    MAX_PAGE_IMAGES, MAX_PAGE_SHAPES, MAX_PAGE_TEXT_ITEMS, MAX_POLYGON_VERTICES,
+    MAX_STUDY_TAPES_PER_PAGE, MAX_TAGS_PER_NOTEBOOK, MAX_TEXT_SPANS, NotebookCover, NotebookPage,
+    PageImage, PaperColor, PaperTemplate, PdfPageBackdrop, PenKind, PenSettings, Point,
+    PressureCurve, QuantizedSample, ReviewSchedule, ShapeKind, ShapeLineStyle, SmoothingConfig,
+    StabilizerMode, StrokeId, StrokeSample, StudyTapeItem, TextAlignment, TextFont, TextItem,
+    TextSpan, sanitize_folder_path, sanitize_notebook_id, sanitize_notebook_tags,
+    sanitize_template_id,
 };
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 
@@ -282,8 +283,6 @@ const SUB_TAG_IMAGE_SVGS: u8 = 34;
 const PCRAFT_EXT_TAG_ELEMENT_Z_ORDER: u8 = 9;
 const PCRAFT_EXT_TAG_ELEMENT_GROUPS: u8 = 10;
 const PCRAFT_EXT_TAG_IMAGE_SVGS: u8 = 11;
-/// Upper bound for one embedded SVG payload.
-const MAX_IMAGE_SVG_BYTES: usize = 16 * 1024 * 1024;
 
 /// Extension tag numbering of a binary v2 file, chosen by its magic (the two lines assigned
 /// tags 9 and up independently).
@@ -663,6 +662,7 @@ fn read_page_image(r: &mut Reader<'_>) -> Result<Arc<PageImage>, FormatError> {
             pixel_width,
             pixel_height,
             png_bytes: Arc::new(png_bytes),
+            ..Default::default()
         }
         .sanitized(),
     ))
@@ -723,6 +723,7 @@ fn write_page_extensions(out: &mut Vec<u8>, doc: &Document, pages: &[NotebookPag
     write_page_extras_extension(out, &doc.image_templates, pages);
     write_document_identity_extension(out, doc);
     write_study_items_extension(out, &doc.flashcards, pages);
+    write_layer_container_extensions(out, pages);
 }
 
 fn write_study_items_extension(
@@ -1232,9 +1233,9 @@ fn read_extension(
         Ext::ShapesAndRichText => read_shapes_and_rich_text_extension(r, pages),
         Ext::DocumentIdentity => read_document_identity_extension(r, ext),
         Ext::StudyItems => read_study_items_extension(r, pages, &mut ext.flashcards),
-        Ext::ElementZOrder => skip_element_layer_extension(r, pages, "element z-order"),
-        Ext::ElementGroups => skip_element_layer_extension(r, pages, "element group"),
-        Ext::ImageSvgs => skip_image_svgs_extension(r, pages),
+        Ext::ElementZOrder => read_element_layer_extension(r, pages, Layer::ZOrder),
+        Ext::ElementGroups => read_element_layer_extension(r, pages, Layer::Group),
+        Ext::ImageSvgs => read_image_svgs_extension(r, pages),
         Ext::Container => read_container_extension(r, pages, seen),
     }
 }
@@ -1261,9 +1262,9 @@ fn read_container_extension(
     }
     seen.mark(kind);
     match kind {
-        Ext::ElementZOrder => skip_element_layer_extension(&mut sub, pages, "element z-order")?,
-        Ext::ElementGroups => skip_element_layer_extension(&mut sub, pages, "element group")?,
-        _ => skip_image_svgs_extension(&mut sub, pages)?,
+        Ext::ElementZOrder => read_element_layer_extension(&mut sub, pages, Layer::ZOrder)?,
+        Ext::ElementGroups => read_element_layer_extension(&mut sub, pages, Layer::Group)?,
+        _ => read_image_svgs_extension(&mut sub, pages)?,
     }
     if sub.has_remaining() {
         return Err(FormatError::BinaryCorrupt(format!(
@@ -1274,67 +1275,223 @@ fn read_container_extension(
     Ok(())
 }
 
-/// Validates per-element layer data (draw order or group ids): for every page and each of
-/// strokes, texts, shapes and images a count followed by `(index, value)` pairs.
-///
-/// The document model has no layer fields yet, so the values are checked and then dropped.
-fn skip_element_layer_extension(
-    r: &mut Reader<'_>,
-    pages: &[NotebookPage],
-    label: &str,
-) -> Result<(), FormatError> {
-    let mut dropped = 0usize;
-    for page in pages {
-        for len in [
-            page.strokes.len(),
-            page.texts.len(),
-            page.shapes.len(),
-            page.images.len(),
-        ] {
-            let count = r.read_varint_usize(len, label)?;
-            let max_idx = len.saturating_sub(1);
-            for _ in 0..count {
-                r.read_varint_usize(max_idx, label)?;
-                r.read_varint()?;
-            }
-            dropped += count;
+/// Which per-element layer value a layer extension carries.
+#[derive(Clone, Copy)]
+enum Layer {
+    ZOrder,
+    Group,
+}
+
+impl Layer {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::ZOrder => "element z-order",
+            Self::Group => "element group",
         }
     }
-    if dropped > 0 {
-        log::warn!("dropping {dropped} {label} entries: not supported by this version");
+}
+
+/// Element slices of one page, capped like the page-object encoder caps them, so layer
+/// indices always point at an element a reader will have.
+struct CappedPageSlices<'a> {
+    strokes: &'a [Arc<InkStroke>],
+    texts: &'a [Arc<TextItem>],
+    shapes: &'a [Arc<GeometricShape>],
+    images: &'a [Arc<PageImage>],
+}
+
+fn capped_page_slices(page: &NotebookPage) -> CappedPageSlices<'_> {
+    CappedPageSlices {
+        strokes: &page.strokes[..page.strokes.len().min(MAX_STROKES_PER_PAGE)],
+        texts: &page.texts[..page.texts.len().min(MAX_PAGE_TEXT_ITEMS)],
+        shapes: &page.shapes[..page.shapes.len().min(MAX_PAGE_SHAPES)],
+        images: &page.images[..page.images.len().min(MAX_PAGE_IMAGES)],
+    }
+}
+
+/// Writes `count` and the non-zero `(index, value)` pairs of one element list.
+fn write_layer_entries<T>(out: &mut Vec<u8>, items: &[Arc<T>], value: impl Fn(&T) -> u64) {
+    let entries: Vec<(usize, u64)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            let v = value(item);
+            (v > 0).then_some((idx, v))
+        })
+        .collect();
+    write_varint(out, entries.len() as u64);
+    for (idx, v) in entries {
+        write_varint(out, idx as u64);
+        write_varint(out, v);
+    }
+}
+
+/// Reads `count` and `(index, value)` pairs for one element list; indices must be in range.
+fn read_layer_entries<T: Clone>(
+    r: &mut Reader<'_>,
+    items: &mut [Arc<T>],
+    label: &str,
+    set: impl Fn(&mut T, u64),
+) -> Result<(), FormatError> {
+    let count = r.read_varint_usize(items.len(), label)?;
+    let max_idx = items.len().saturating_sub(1);
+    for _ in 0..count {
+        let idx = r.read_varint_usize(max_idx, label)?;
+        let value = r.read_varint()?;
+        if let Some(slot) = items.get_mut(idx) {
+            set(Arc::make_mut(slot), value);
+        }
     }
     Ok(())
 }
 
-/// Validates vector SVG payloads attached to page images (`index`, `len`, bytes per entry).
-///
-/// The document model cannot hold SVG markup yet, so the payloads are checked and then dropped.
-fn skip_image_svgs_extension(
+/// Encodes per-element draw order or group ids: for every page and each of strokes, texts,
+/// shapes and images a count followed by `(index, value)` pairs. Empty when nothing is set.
+fn encode_element_layer_payload(pages: &[NotebookPage], layer: Layer) -> Option<Vec<u8>> {
+    let pick_stroke = |s: &InkStroke| match layer {
+        Layer::ZOrder => s.z_order,
+        Layer::Group => s.group_id,
+    };
+    let pick_text = |s: &TextItem| match layer {
+        Layer::ZOrder => s.z_order,
+        Layer::Group => s.group_id,
+    };
+    let pick_shape = |s: &GeometricShape| match layer {
+        Layer::ZOrder => s.z_order,
+        Layer::Group => s.group_id,
+    };
+    let pick_image = |s: &PageImage| match layer {
+        Layer::ZOrder => s.z_order,
+        Layer::Group => s.group_id,
+    };
+    let used = pages.iter().any(|p| {
+        let s = capped_page_slices(p);
+        s.strokes.iter().any(|i| pick_stroke(i) > 0)
+            || s.texts.iter().any(|i| pick_text(i) > 0)
+            || s.shapes.iter().any(|i| pick_shape(i) > 0)
+            || s.images.iter().any(|i| pick_image(i) > 0)
+    });
+    if !used {
+        return None;
+    }
+    let mut out = Vec::new();
+    for page in pages {
+        let s = capped_page_slices(page);
+        write_layer_entries(&mut out, s.strokes, pick_stroke);
+        write_layer_entries(&mut out, s.texts, pick_text);
+        write_layer_entries(&mut out, s.shapes, pick_shape);
+        write_layer_entries(&mut out, s.images, pick_image);
+    }
+    Some(out)
+}
+
+/// Decodes a payload written by [`encode_element_layer_payload`].
+fn read_element_layer_extension(
     r: &mut Reader<'_>,
-    pages: &[NotebookPage],
+    pages: &mut [NotebookPage],
+    layer: Layer,
 ) -> Result<(), FormatError> {
-    let mut dropped = 0usize;
+    let label = layer.label();
+    for page in pages {
+        read_layer_entries(r, &mut page.strokes, label, |s, v| match layer {
+            Layer::ZOrder => s.z_order = v,
+            Layer::Group => s.group_id = v,
+        })?;
+        read_layer_entries(r, &mut page.texts, label, |s, v| match layer {
+            Layer::ZOrder => s.z_order = v,
+            Layer::Group => s.group_id = v,
+        })?;
+        read_layer_entries(r, &mut page.shapes, label, |s, v| match layer {
+            Layer::ZOrder => s.z_order = v,
+            Layer::Group => s.group_id = v,
+        })?;
+        read_layer_entries(r, &mut page.images, label, |s, v| match layer {
+            Layer::ZOrder => s.z_order = v,
+            Layer::Group => s.group_id = v,
+        })?;
+    }
+    Ok(())
+}
+
+/// Encodes vector SVG payloads of page images (`count`, then `index`, `len`, bytes).
+fn encode_image_svgs_payload(pages: &[NotebookPage]) -> Option<Vec<u8>> {
+    let used = pages
+        .iter()
+        .any(|p| capped_page_slices(p).images.iter().any(|im| im.is_svg()));
+    if !used {
+        return None;
+    }
+    let mut out = Vec::new();
+    for page in pages {
+        let entries: Vec<(usize, Arc<Vec<u8>>)> = capped_page_slices(page)
+            .images
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, im)| {
+                let clean = im.sanitized();
+                clean.is_svg().then_some((idx, clean.svg_bytes))
+            })
+            .collect();
+        write_varint(&mut out, entries.len() as u64);
+        for (idx, svg) in entries {
+            write_varint(&mut out, idx as u64);
+            write_varint(&mut out, svg.len() as u64);
+            out.extend_from_slice(&svg);
+        }
+    }
+    Some(out)
+}
+
+/// Decodes a payload written by [`encode_image_svgs_payload`].
+fn read_image_svgs_extension(
+    r: &mut Reader<'_>,
+    pages: &mut [NotebookPage],
+) -> Result<(), FormatError> {
     for page in pages {
         let count = r.read_varint_usize(page.images.len(), "image svg")?;
         let max_idx = page.images.len().saturating_sub(1);
         for _ in 0..count {
-            r.read_varint_usize(max_idx, "image svg index")?;
+            let idx = r.read_varint_usize(max_idx, "image svg index")?;
             let svg_len = r.read_varint_usize(MAX_IMAGE_SVG_BYTES, "image svg bytes")?;
-            r.read_bytes(svg_len)?;
+            let svg = r.read_bytes(svg_len)?.to_vec();
+            if let Some(slot) = page.images.get_mut(idx) {
+                let image = Arc::make_mut(slot);
+                image.svg_bytes = Arc::new(svg);
+            }
         }
-        dropped += count;
-    }
-    if dropped > 0 {
-        log::warn!("dropping {dropped} image SVG payloads: not supported by this version");
     }
     Ok(())
 }
 
+/// Writes one [`EXT_TAG_CONTAINER`] block (`sub_tag`, length, payload).
+fn write_container_block(out: &mut Vec<u8>, sub_tag: u8, payload: &[u8]) {
+    out.push(EXT_TAG_CONTAINER);
+    out.push(sub_tag);
+    write_varint(out, payload.len() as u64);
+    out.extend_from_slice(payload);
+}
+
+/// Writes the container blocks for draw order, groups and image SVGs, each only when used, so
+/// documents without these features stay byte-identical to v1.0.0.
+fn write_layer_container_extensions(out: &mut Vec<u8>, pages: &[NotebookPage]) {
+    if let Some(payload) = encode_element_layer_payload(pages, Layer::ZOrder) {
+        write_container_block(out, SUB_TAG_ELEMENT_Z_ORDER, &payload);
+    }
+    if let Some(payload) = encode_element_layer_payload(pages, Layer::Group) {
+        write_container_block(out, SUB_TAG_ELEMENT_GROUPS, &payload);
+    }
+    if let Some(payload) = encode_image_svgs_payload(pages) {
+        write_container_block(out, SUB_TAG_IMAGE_SVGS, &payload);
+    }
+}
 fn write_shapes_and_rich_text_extension(out: &mut Vec<u8>, pages: &[NotebookPage]) {
     let any_shape_extras = pages.iter().any(|p| {
         p.shapes.iter().any(|s| {
             let s = s.sanitized();
-            s.fill_color.is_some() || s.line_style != ShapeLineStyle::Solid || !s.points.is_empty()
+            s.fill_color.is_some()
+                || s.line_style != ShapeLineStyle::Solid
+                || !s.points.is_empty()
+                || s.is_highlighter
         })
     });
     let any_rich_text = pages.iter().any(|p| {
@@ -1360,7 +1517,11 @@ fn write_shapes_and_rich_text_extension(out: &mut Vec<u8>, pages: &[NotebookPage
             };
             let has_fill = clean.fill_color.is_some();
             let has_pts = !clean.points.is_empty();
-            let flags = u8::from(has_fill) | (style_bits << 1) | (u8::from(has_pts) << 3);
+            // Bit 4 is reserved (open outlines in the sibling format); bit 5 marks highlighter shapes.
+            let flags = u8::from(has_fill)
+                | (style_bits << 1)
+                | (u8::from(has_pts) << 3)
+                | (u8::from(clean.is_highlighter) << 5);
             out.push(flags);
             if let Some(fill) = clean.fill_color {
                 write_f32(out, fill.r);
@@ -1452,6 +1613,7 @@ fn read_shapes_and_rich_text_extension(
                 _ => ShapeLineStyle::Solid,
             };
             let has_pts = (flags & 0b1000) != 0;
+            let is_highlighter = (flags & 0b10_0000) != 0;
             let fill_color = if has_fill {
                 let red = r.read_f32()?;
                 let green = r.read_f32()?;
@@ -1482,6 +1644,7 @@ fn read_shapes_and_rich_text_extension(
                 let mut updated = slot.as_ref().clone();
                 updated.fill_color = fill_color;
                 updated.line_style = line_style;
+                updated.is_highlighter = is_highlighter;
                 if has_pts {
                     updated.points = points;
                 }

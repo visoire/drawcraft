@@ -32,6 +32,7 @@ fn image() -> PageImage {
         pixel_width: 2,
         pixel_height: 1,
         png_bytes: Arc::new(vec![0x89, b'P', b'N', b'G', 1, 2, 3]),
+        ..Default::default()
     }
 }
 
@@ -61,6 +62,65 @@ fn inserting_and_moving_an_image_changes_content_and_body_hash() {
     doc.images = vec![Arc::new(swapped)];
     doc.sync_active_to_pages();
     assert_ne!(h1, canonical_document_hash(&doc), "image pixel change");
+}
+
+#[test]
+fn groups_draw_order_svg_and_highlighter_shapes_change_the_hash() {
+    use drawcraft_doc::{GeometricShape, InkStroke, PenSettings, StrokeId, StrokeSample};
+    let pts = vec![
+        StrokeSample::from_xy_pressure(1.0, 1.0, 0.5),
+        StrokeSample::from_xy_pressure(9.0, 9.0, 0.5),
+    ];
+    let mut doc = base_doc();
+    doc.strokes.push(Arc::new(InkStroke::new(
+        StrokeId(1),
+        PenSettings::default(),
+        pts.clone(),
+        pts,
+    )));
+    doc.images.push(Arc::new(image()));
+    doc.shapes.push(Arc::new(GeometricShape::default()));
+    doc.sync_active_to_pages();
+    let base = canonical_document_hash(&doc);
+    let base_v2 = canonical_document_hash_v2(&doc);
+
+    type Change = Box<dyn Fn(&mut Document)>;
+    let variants: Vec<(&str, Change)> = vec![
+        (
+            "stroke group",
+            Box::new(|d| Arc::make_mut(&mut d.strokes[0]).group_id = 7),
+        ),
+        (
+            "stroke z-order",
+            Box::new(|d| Arc::make_mut(&mut d.strokes[0]).z_order = 3),
+        ),
+        (
+            "image group",
+            Box::new(|d| Arc::make_mut(&mut d.images[0]).group_id = 7),
+        ),
+        (
+            "image svg",
+            Box::new(|d| {
+                Arc::make_mut(&mut d.images[0]).svg_bytes = Arc::new(b"<svg/>".to_vec());
+            }),
+        ),
+        (
+            "shape highlighter",
+            Box::new(|d| Arc::make_mut(&mut d.shapes[0]).is_highlighter = true),
+        ),
+        (
+            "shape group",
+            Box::new(|d| Arc::make_mut(&mut d.shapes[0]).group_id = 2),
+        ),
+    ];
+    for (label, change) in variants {
+        let mut changed = doc.clone();
+        change(&mut changed);
+        changed.sync_active_to_pages();
+        assert_ne!(base, canonical_document_hash(&changed), "{label}");
+    }
+    // Untouched layer fields leave the scheme-2 hash of a v1.0.0 document unchanged.
+    assert_eq!(base_v2, canonical_document_hash_v2(&doc));
 }
 
 #[test]

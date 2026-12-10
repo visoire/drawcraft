@@ -895,6 +895,7 @@ dependencies = [
  "fontdue",
  "hayro",
  "image",
+ "resvg",
 ]
 
 [[package]]

@@ -691,6 +691,137 @@ fn refresh_live_preview(live: &mut LiveStroke) {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod group_and_svg_command_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#0a0"/></svg>"##;
+
+    fn session_with_objects() -> Session {
+        let mut s = Session::default();
+        for x in [100.0, 300.0] {
+            s.execute(
+                "stroke.draw",
+                &json!({ "kind": "Pencil", "points": [
+                    StrokeSample::from_xy_pressure(x, 100.0, 0.7),
+                    StrokeSample::from_xy_pressure(x + 50.0, 120.0, 0.7),
+                ]}),
+            )
+            .unwrap();
+        }
+        s.execute(
+            "text.insert",
+            &json!({ "text": "label", "x": 50.0, "y": 300.0 }),
+        )
+        .unwrap();
+        s
+    }
+
+    #[test]
+    fn group_and_ungroup_are_undoable_commands() {
+        let mut s = session_with_objects();
+        let targets = json!([
+            { "kind": "stroke", "id": s.doc.strokes[0].id.0 },
+            { "kind": "text", "index": 0 },
+        ]);
+        let res = s
+            .execute("selection.group", &json!({ "targets": targets.clone() }))
+            .unwrap();
+        let gid = res["groupId"].as_u64().unwrap();
+        assert!(gid > 0);
+        assert_eq!(s.doc.strokes[0].group_id, gid);
+        assert_eq!(s.doc.strokes[1].group_id, 0);
+        assert_eq!(s.doc.texts[0].group_id, gid);
+        assert_eq!(s.doc.pages[s.doc.current_page].texts[0].group_id, gid);
+
+        // A second group gets a fresh id.
+        let other = json!([
+            { "kind": "stroke", "id": s.doc.strokes[1].id.0 },
+            { "kind": "text", "index": 0 },
+        ]);
+        let second = s
+            .execute("selection.group", &json!({ "targets": other }))
+            .unwrap();
+        assert!(second["groupId"].as_u64().unwrap() > gid);
+        s.execute("edit.undo", &Value::Null).unwrap();
+        assert_eq!(s.doc.texts[0].group_id, gid);
+
+        // Ungrouping one member dissolves the whole group.
+        let one = json!([{ "kind": "text", "index": 0 }]);
+        let res = s
+            .execute("selection.ungroup", &json!({ "targets": one }))
+            .unwrap();
+        assert_eq!(res["ungroupedCount"], 2);
+        assert_eq!(s.doc.strokes[0].group_id, 0);
+        s.execute("edit.undo", &Value::Null).unwrap();
+        assert_eq!(s.doc.strokes[0].group_id, gid);
+    }
+
+    #[test]
+    fn group_rejects_bad_selections() {
+        let mut s = session_with_objects();
+        let id = s.doc.strokes[0].id.0;
+        for targets in [
+            json!([{ "kind": "stroke", "id": id }]),
+            json!([{ "kind": "stroke", "id": id }, { "kind": "stroke", "id": id }]),
+            json!([{ "kind": "stroke", "id": id }, { "kind": "image", "index": 0 }]),
+            json!([{ "kind": "stroke", "id": 999_999 }, { "kind": "text", "index": 0 }]),
+        ] {
+            let before = s.doc.clone();
+            assert!(
+                s.execute("selection.group", &json!({ "targets": targets }))
+                    .is_err()
+            );
+            assert_eq!(s.doc, before);
+        }
+        let none = json!([{ "kind": "text", "index": 0 }]);
+        let res = s
+            .execute("selection.ungroup", &json!({ "targets": none }))
+            .unwrap();
+        assert_eq!(res["ungroupedCount"], 0);
+    }
+
+    #[test]
+    fn insert_svg_keeps_markup_and_a_preview() {
+        let mut s = Session::default();
+        let res = s
+            .execute(
+                "image.insertSvg",
+                &json!({ "svg": SVG, "x": 10.0, "y": 20.0 }),
+            )
+            .unwrap();
+        assert_eq!(res["imageCount"], 1);
+        let img = &s.doc.images[0];
+        assert!(img.is_svg());
+        assert_eq!(img.svg_bytes.as_slice(), SVG.as_bytes());
+        assert!(img.png_bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+        assert_eq!((img.pixel_width, img.pixel_height), (1024, 512));
+        assert!((img.width / img.height - 2.0).abs() < 1e-6);
+        s.execute("edit.undo", &Value::Null).unwrap();
+        assert!(s.doc.images.is_empty());
+    }
+
+    #[test]
+    fn insert_svg_refuses_hostile_markup() {
+        let mut s = Session::default();
+        for bad in [
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject/></svg>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><image href="https://example.invalid/a.png"/></svg>"#,
+            "not svg at all",
+        ] {
+            assert!(
+                s.execute("image.insertSvg", &json!({ "svg": bad }))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        assert!(s.execute("image.insertSvg", &json!({})).is_err());
+        assert!(s.doc.images.is_empty());
+    }
+}
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod pdf_command_tests {
     use super::*;
     use serde_json::{Value, json};

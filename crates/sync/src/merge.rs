@@ -82,6 +82,29 @@ pub struct PageElementFingerprints {
     pub images: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub study_tapes: Vec<StudyTapeFingerprint>,
+    /// Draw order and group of every element where one is set. Kept apart from the content
+    /// hashes so a regroup on one side and a move on the other both survive a merge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<LayerFingerprint>,
+}
+
+/// Element kinds in [`LayerFingerprint::kind`].
+const LAYER_STROKE: u8 = 0;
+const LAYER_TEXT: u8 = 1;
+const LAYER_SHAPE: u8 = 2;
+const LAYER_IMAGE: u8 = 3;
+
+/// Ancestor draw order and group of one element.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayerFingerprint {
+    /// 0 = stroke, 1 = text, 2 = shape, 3 = image.
+    pub kind: u8,
+    /// Stroke id for strokes, the element's content hash otherwise.
+    pub key: String,
+    #[serde(default)]
+    pub z_order: u64,
+    #[serde(default)]
+    pub group_id: u64,
 }
 
 /// Common-ancestor state kept per synced notebook for three-way merge and lost-ACK recovery.
@@ -240,6 +263,10 @@ fn page_fingerprint_consistent(fp: &PageElementFingerprints) -> bool {
             .iter()
             .all(|t| is_short_hash(&t.attrs) && t.lines.iter().all(|h| is_short_hash(h)))
         && fp.study_tapes.iter().all(|t| is_short_hash(&t.geometry))
+        && fp
+            .layers
+            .iter()
+            .all(|l| l.kind <= LAYER_IMAGE && l.key.len() <= PAGE_HASH_HEX_LEN)
 }
 
 fn pages_consistent(hashes: &[String], elements: &[PageElementFingerprints]) -> bool {
@@ -315,12 +342,12 @@ fn stroke_hash(stroke: &InkStroke) -> String {
 fn text_hash(text: &TextItem) -> String {
     let mut hasher = Sha256::new();
     Digest::update(&mut hasher, b"drawcraft-el-text-v1");
-    put_json(&mut hasher, &text.sanitized());
+    put_json(&mut hasher, &without_layer_text(text));
     short_digest(hasher)
 }
 
 fn text_attrs_hash(text: &TextItem) -> String {
-    let mut clean = text.sanitized();
+    let mut clean = without_layer_text(text);
     clean.text.clear();
     clean.spans.clear();
     let mut hasher = Sha256::new();
@@ -358,7 +385,10 @@ fn text_info(text: &TextItem) -> TextBaseInfo {
 fn shape_hash(shape: &GeometricShape) -> String {
     let mut hasher = Sha256::new();
     Digest::update(&mut hasher, b"drawcraft-el-shape-v1");
-    put_json(&mut hasher, &shape.sanitized());
+    let mut clean = shape.sanitized();
+    clean.z_order = 0;
+    clean.group_id = 0;
+    put_json(&mut hasher, &clean);
     short_digest(hasher)
 }
 
@@ -374,7 +404,19 @@ fn image_hash(img: &PageImage) -> String {
     Digest::update(&mut hasher, clean.pixel_width.to_le_bytes());
     Digest::update(&mut hasher, clean.pixel_height.to_le_bytes());
     put_len_slice(&mut hasher, &clean.png_bytes);
+    if clean.is_svg() {
+        Digest::update(&mut hasher, b"svg");
+        put_len_slice(&mut hasher, &clean.svg_bytes);
+    }
     short_digest(hasher)
+}
+
+/// Sanitized copy of `text` without its layer values (they are merged separately).
+fn without_layer_text(text: &TextItem) -> TextItem {
+    let mut clean = text.sanitized();
+    clean.z_order = 0;
+    clean.group_id = 0;
+    clean
 }
 
 fn tape_geometry_hash(tape: &StudyTapeItem) -> String {
@@ -434,6 +476,104 @@ pub fn compute_page_elements(page: &NotebookPage) -> PageElementFingerprints {
         shapes: page.shapes.iter().map(|s| shape_hash(s)).collect(),
         images: page.images.iter().map(|im| image_hash(im)).collect(),
         study_tapes: page.study_tapes.iter().map(tape_fingerprint).collect(),
+        layers: page_layer_entries(page),
+    }
+}
+
+/// `(kind, key)` and layer values of every element of `page` that has one set.
+fn page_layer_entries(page: &NotebookPage) -> Vec<LayerFingerprint> {
+    let mut out = Vec::new();
+    let mut push = |kind: u8, key: String, z_order: u64, group_id: u64| {
+        if z_order != 0 || group_id != 0 {
+            out.push(LayerFingerprint {
+                kind,
+                key,
+                z_order,
+                group_id,
+            });
+        }
+    };
+    for s in &page.strokes {
+        push(LAYER_STROKE, s.id.0.to_string(), s.z_order, s.group_id);
+    }
+    for t in &page.texts {
+        push(LAYER_TEXT, text_hash(t), t.z_order, t.group_id);
+    }
+    for s in &page.shapes {
+        push(LAYER_SHAPE, shape_hash(s), s.z_order, s.group_id);
+    }
+    for im in &page.images {
+        push(LAYER_IMAGE, image_hash(im), im.z_order, im.group_id);
+    }
+    out
+}
+
+type LayerMap<'a> = HashMap<(u8, &'a str), (u64, u64)>;
+
+fn layer_map(layers: &[LayerFingerprint]) -> LayerMap<'_> {
+    let mut map = HashMap::with_capacity(layers.len());
+    for l in layers {
+        map.entry((l.kind, l.key.as_str()))
+            .or_insert((l.z_order, l.group_id));
+    }
+    map
+}
+
+/// Three-way pick of one element's `(z_order, group_id)`; a missing entry means `(0, 0)`.
+/// When both sides changed it differently the local value wins (layer values never lose
+/// content, so this is not treated as a conflict).
+fn pick_layer(base: (u64, u64), local: (u64, u64), remote: (u64, u64)) -> (u64, u64) {
+    if local == remote || remote == base {
+        local
+    } else if local == base {
+        remote
+    } else {
+        local
+    }
+}
+
+/// Re-applies merged draw order and groups to the elements of a merged page.
+fn apply_merged_layers(
+    base: &[LayerFingerprint],
+    local: &[LayerFingerprint],
+    remote: &[LayerFingerprint],
+    page: &mut NotebookPage,
+) {
+    if base.is_empty() && local.is_empty() && remote.is_empty() {
+        return;
+    }
+    let (b, l, r) = (layer_map(base), layer_map(local), layer_map(remote));
+    let resolve = |kind: u8, key: &str| {
+        let get = |m: &LayerMap<'_>| m.get(&(kind, key)).copied().unwrap_or((0, 0));
+        pick_layer(get(&b), get(&l), get(&r))
+    };
+    for s in &mut page.strokes {
+        let (z, g) = resolve(LAYER_STROKE, &s.id.0.to_string());
+        if (s.z_order, s.group_id) != (z, g) {
+            let s = Arc::make_mut(s);
+            (s.z_order, s.group_id) = (z, g);
+        }
+    }
+    for t in &mut page.texts {
+        let (z, g) = resolve(LAYER_TEXT, &text_hash(t));
+        if (t.z_order, t.group_id) != (z, g) {
+            let t = Arc::make_mut(t);
+            (t.z_order, t.group_id) = (z, g);
+        }
+    }
+    for s in &mut page.shapes {
+        let (z, g) = resolve(LAYER_SHAPE, &shape_hash(s));
+        if (s.z_order, s.group_id) != (z, g) {
+            let s = Arc::make_mut(s);
+            (s.z_order, s.group_id) = (z, g);
+        }
+    }
+    for im in &mut page.images {
+        let (z, g) = resolve(LAYER_IMAGE, &image_hash(im));
+        if (im.z_order, im.group_id) != (z, g) {
+            let im = Arc::make_mut(im);
+            (im.z_order, im.group_id) = (z, g);
+        }
     }
 }
 
@@ -1289,6 +1429,7 @@ fn try_merge_single_page(
     page.shapes = shapes;
     page.images = images;
     page.study_tapes = study_tapes;
+    apply_merged_layers(&base.layers, &lf.layers, &rf.layers, &mut page);
     page.bookmarked = if local.bookmarked == base.bookmarked {
         remote.bookmarked
     } else {
@@ -2208,6 +2349,48 @@ mod tests {
         fn below(&mut self, n: usize) -> usize {
             usize::try_from(self.next() % n.max(1) as u64).unwrap()
         }
+    }
+
+    // §8.2-11
+    #[test]
+    fn group_formed_locally_survives_a_remote_move_of_a_member() {
+        let mut base = three_pages();
+        base = edit(&base, |d| d.pages[0].strokes.push(stroke(4, 80.0, 80.0)));
+        let local = edit(&base, |d| {
+            for s in &mut d.pages[0].strokes {
+                Arc::make_mut(s).group_id = 1;
+            }
+        });
+        let remote = edit(&base, |d| d.pages[0].strokes[0] = stroke(1, 200.0, 200.0));
+        let base_fp = DocumentMergeBase::from_document(&base);
+        for (a, b) in [(&local, &remote), (&remote, &local)] {
+            let (doc, kind) = merged(merge_documents_three_way(a, b, &base_fp));
+            assert_eq!(kind, MergeKind::ElementLevel);
+            let p = &doc.resolved_pages()[0];
+            assert_eq!(p.strokes.len(), 2);
+            let moved = p.strokes.iter().find(|s| s.id.0 == 1).unwrap();
+            assert!(
+                (moved.smoothed_points[0].x - 200.0).abs() < 1e-9,
+                "move kept"
+            );
+            assert!(p.strokes.iter().all(|s| s.group_id == 1), "group kept");
+        }
+    }
+
+    #[test]
+    fn layer_values_merge_three_way_per_element() {
+        assert_eq!(pick_layer((0, 0), (0, 1), (0, 0)), (0, 1));
+        assert_eq!(pick_layer((0, 0), (0, 0), (5, 0)), (5, 0));
+        assert_eq!(
+            pick_layer((0, 1), (0, 0), (0, 1)),
+            (0, 0),
+            "local ungroup wins"
+        );
+        assert_eq!(
+            pick_layer((0, 0), (0, 2), (0, 3)),
+            (0, 2),
+            "both changed: local"
+        );
     }
 
     fn stroke_multiset(doc: &Document) -> Vec<Vec<String>> {

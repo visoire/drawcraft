@@ -383,6 +383,7 @@ mod tests {
             pixel_width: 640,
             pixel_height: 480,
             png_bytes: Arc::new(fake_png.clone()),
+            ..Default::default()
         };
         doc.images.push(Arc::new(image.clone()));
         doc.sync_active_to_pages();

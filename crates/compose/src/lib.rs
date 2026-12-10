@@ -12,6 +12,7 @@
 
 pub mod export;
 pub mod pdf;
+pub mod svg;
 pub mod window;
 
 pub use export::{export_notebook_pdf, export_notebook_pdf_pages, render_document_svg};
@@ -856,6 +857,7 @@ pub fn render_document(
             pixel_width: surface.width(),
             pixel_height: surface.height(),
             png_bytes: std::sync::Arc::clone(&tpl.png_bytes),
+            ..Default::default()
         };
         draw_page_image(&mut surface, &bg_img);
     } else {
@@ -1046,6 +1048,7 @@ mod tests {
             pixel_width: 2,
             pixel_height: 2,
             png_bytes: Arc::new(png_bytes),
+            ..Default::default()
         }));
 
         let id = doc.alloc_stroke_id();

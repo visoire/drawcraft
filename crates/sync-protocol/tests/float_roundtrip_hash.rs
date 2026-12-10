@@ -70,6 +70,7 @@ fn build_non_roundtrip_document() -> Document {
         pixel_width: 4,
         pixel_height: 4,
         png_bytes: Arc::new(vec![0x89, b'P', b'N', b'G']),
+        ..Default::default()
     });
     let stroke = InkStroke::new(
         StrokeId(1),

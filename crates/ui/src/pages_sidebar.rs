@@ -5112,6 +5112,8 @@ mod tests {
             raw_points: Arc::clone(&pts_arc),
             smoothed_points: pts_arc,
             bounds,
+            z_order: 0,
+            group_id: 0,
         }));
         let sheet_size = egui::vec2(100.0, 140.0);
         doc.with_resolved_page(0, |page| {
@@ -5150,6 +5152,7 @@ mod tests {
                 drawcraft_geom::Point::new(420.0, 460.0),
                 drawcraft_geom::Point::new(120.0, 460.0),
             ],
+            ..Default::default()
         }));
         doc.texts.push(Arc::new(drawcraft_doc::TextItem {
             text: "Small dense note body that renders directly into thumbnail raster".into(),
@@ -5165,6 +5168,7 @@ mod tests {
             alignment: drawcraft_doc::TextAlignment::Left,
             spans: Vec::new(),
             link_url: None,
+            ..Default::default()
         }));
         let ctx = egui::Context::default();
         let mut img_opt = None;
@@ -5365,6 +5369,8 @@ mod tests {
             raw_points: Arc::clone(&left_arc),
             smoothed_points: left_arc,
             bounds: left_bounds,
+            z_order: 0,
+            group_id: 0,
         }));
 
         let top_pts = vec![
@@ -5380,6 +5386,8 @@ mod tests {
             raw_points: Arc::clone(&top_arc),
             smoothed_points: top_arc,
             bounds: top_bounds,
+            z_order: 0,
+            group_id: 0,
         }));
 
         let sheet_size = egui::vec2(100.0, 125.0);
@@ -5452,6 +5460,8 @@ mod tests {
                 raw_points: Arc::clone(&arc),
                 smoothed_points: arc,
                 bounds,
+                z_order: 0,
+                group_id: 0,
             }));
         }
         doc.shapes.push(Arc::new(drawcraft_doc::GeometricShape {
@@ -5472,6 +5482,7 @@ mod tests {
                 drawcraft_geom::Point::new(120.0, 120.0),
                 drawcraft_geom::Point::new(-200.0, 120.0),
             ],
+            ..Default::default()
         }));
         doc.texts.push(Arc::new(drawcraft_doc::TextItem {
             text: "Offpage start heading".into(),
@@ -5487,6 +5498,7 @@ mod tests {
             alignment: drawcraft_doc::TextAlignment::Left,
             spans: Vec::new(),
             link_url: None,
+            ..Default::default()
         }));
         doc.sync_active_to_pages();
 
