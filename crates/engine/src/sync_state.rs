@@ -10,16 +10,16 @@ use drawcraft_doc::{
 };
 use drawcraft_sync::{
     ActiveAccountSession, ActiveWorkspace, EntitySyncStatus, FolderSyncMeta, GLOBAL_SYNC_FILE,
-    GlobalSyncState, LocalNotebookSnapshot, LocalProfile, OwnerId, RemoteNotebookUpdate,
-    RemoteWatermark, SyncBatch, SyncConnectionState, SyncCycleOutcome, SyncManifest,
-    SyncStatusSummary, account_library_dir, default_device_name, load_global_state, load_manifest,
-    profile_library_dir, sanitize_account_dir_segment, sanitize_client_id,
-    sanitize_profile_nickname, save_global_state, save_manifest,
+    GlobalSyncState, LocalNotebookSnapshot, LocalProfile, MergeDecision, OwnerId,
+    RemoteNotebookUpdate, RemoteWatermark, SyncBatch, SyncConnectionState, SyncCycleOutcome,
+    SyncManifest, SyncStatusSummary, account_library_dir, default_device_name, load_global_state,
+    load_manifest, merge_documents_three_way, profile_library_dir, sanitize_account_dir_segment,
+    sanitize_client_id, sanitize_profile_nickname, save_global_state, save_manifest,
 };
 use drawcraft_sync_protocol::{
     DEFAULT_SERVER_URL, LocalDiscoveryReport, LocalFolderChange, LocalPrefsPush,
-    RemoteFolderRecord, canonical_document_body_hash, canonical_document_hash,
-    canonical_prefs_hash, normalize_server_url, now_unix_ms, sanitize_device_name,
+    RemoteFolderRecord, canonical_document_hash, canonical_prefs_hash, normalize_server_url,
+    now_unix_ms, sanitize_device_name,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -1507,9 +1507,14 @@ impl Session {
             if let Some(meta) = self.sync.manifest.meta(&id)
                 && (meta.cloud_dirty || meta.server_version == 0)
             {
+                let base_version = meta.server_version;
+                // Remembered so a lost acknowledgement is recognised on the next pull.
+                self.sync
+                    .manifest
+                    .record_pending_push(&id, doc_arc, &content_hash);
                 local_docs.push(LocalNotebookSnapshot {
                     notebook_id: id,
-                    base_version: meta.server_version,
+                    base_version,
                     cloud_dirty: true,
                     content_hash,
                     doc: (**doc_arc).clone(),
@@ -2336,10 +2341,19 @@ impl Session {
                 &cur_hash,
                 synced_at_ms,
             );
+            let promoted = self
+                .sync
+                .manifest
+                .promote_pending_push(&acc.notebook_id, &acc.content_hash);
             if let Some(idx) = self.find_slot_by_id(&acc.notebook_id)
                 && cur_hash == acc.content_hash
             {
                 self.sync.slot_dirty_hash[idx] = false;
+                if !promoted {
+                    self.sync
+                        .manifest
+                        .set_merge_base(&acc.notebook_id, &self.notebooks[idx]);
+                }
             }
         }
     }
@@ -2366,58 +2380,17 @@ impl Session {
                     .meta(&update.notebook_id)
                     .is_some_and(|m| m.cloud_dirty && cur_hash != m.last_synced_hash);
 
-            if local_changed && cur_hash != update.content_hash {
-                let local_body = canonical_document_body_hash(&self.notebooks[idx]);
-                let remote_body = canonical_document_body_hash(&doc);
-                if local_body == remote_body {
-                    // Metadata-only divergence: merge via Last-Write-Wins without creating duplicates.
-                    let local_doc = &self.notebooks[idx];
-                    if local_doc.meta_updated_at_ms > doc.meta_updated_at_ms {
-                        doc.title = local_doc.title.clone();
-                        doc.cover = local_doc.cover;
-                        doc.folder_path = local_doc.folder_path.clone();
-                        doc.favorite = local_doc.favorite;
-                        doc.tags = local_doc.tags.clone();
-                        doc.meta_updated_at_ms = local_doc.meta_updated_at_ms;
-                    }
-                    doc.sync_active_to_pages();
-                    let merged_hash = canonical_document_hash(&doc);
-                    self.notebooks[idx] = Arc::new(doc);
-                    self.library.mark_dirty(idx, self.notebooks.len());
-                    self.sync.slot_dirty_hash[idx] = merged_hash != update.content_hash;
-                    self.sync.slot_placeholder_blank[idx] = false;
-                    if idx == self.active_notebook {
-                        self.doc = Arc::clone(&self.notebooks[idx]);
-                        self.history.clear();
-                    }
-                    self.sync.manifest.mark_notebook_synced(
-                        &update.notebook_id,
-                        update.version,
-                        update.content_hash.clone(),
-                        &merged_hash,
-                        synced_at_ms,
-                    );
-                    return true;
-                }
-
-                let mut local_copy = (*self.notebooks[idx]).clone();
-                let copy_id = Uuid::new_v4().to_string();
-                let copy_title = drawcraft_sync::make_conflict_title(&local_copy.title);
-                local_copy.id = copy_id.clone();
-                local_copy.title = copy_title.clone();
-                let copy_hash = canonical_document_hash(&local_copy);
-                notice_titles.push(copy_title);
-                self.insert_conflict_copy_slot(
-                    &update.notebook_id,
-                    &copy_id,
-                    local_copy,
-                    &copy_hash,
-                );
-            }
-
-            self.notebooks[idx] = Arc::new(doc);
+            let mut next = if local_changed && cur_hash != update.content_hash {
+                self.reconcile_with_remote(idx, &doc, notice_titles)
+            } else {
+                doc.clone()
+            };
+            next.sync_active_to_pages();
+            let next_hash = canonical_document_hash(&next);
+            self.notebooks[idx] = Arc::new(next);
             self.library.mark_dirty(idx, self.notebooks.len());
-            self.sync.slot_dirty_hash[idx] = false;
+            // A merge result differs from the server copy and is uploaded on the next cycle.
+            self.sync.slot_dirty_hash[idx] = next_hash != update.content_hash;
             self.sync.slot_placeholder_blank[idx] = false;
             if idx == self.active_notebook {
                 self.doc = Arc::clone(&self.notebooks[idx]);
@@ -2427,9 +2400,11 @@ impl Session {
                 &update.notebook_id,
                 update.version,
                 update.content_hash.clone(),
-                &update.content_hash,
+                &next_hash,
                 synced_at_ms,
             );
+            // The server copy is now the state both sides share.
+            self.sync.manifest.set_merge_base(&update.notebook_id, &doc);
             return true;
         }
 
@@ -2460,6 +2435,9 @@ impl Session {
                 &update.content_hash,
                 synced_at_ms,
             );
+            self.sync
+                .manifest
+                .set_merge_base(&update.notebook_id, &self.notebooks[p_idx]);
             if let Some(file_name) = self.library.slot_files.get(p_idx).and_then(slot_file_name) {
                 self.sync
                     .manifest
@@ -2494,12 +2472,47 @@ impl Session {
             &update.content_hash,
             synced_at_ms,
         );
+        if let Some(doc) = self.notebooks.last() {
+            self.sync.manifest.set_merge_base(&update.notebook_id, doc);
+        }
         if let Some(name) = file_name {
             self.sync
                 .manifest
                 .bind_local_file(&update.notebook_id, &name);
         }
         true
+    }
+
+    /// Reconciles local edits in slot `idx` with the server copy `remote`: a three-way merge
+    /// against the stored ancestor, or — when the edits collide — the server copy plus a
+    /// conflict copy of the local version, so no work is lost.
+    fn reconcile_with_remote(
+        &mut self,
+        idx: usize,
+        remote: &Document,
+        notice_titles: &mut Vec<String>,
+    ) -> Document {
+        let notebook_id = self.sync.slot_ids[idx].clone();
+        let base = self.sync.manifest.merge_base(&notebook_id);
+        let local = (*self.notebooks[idx]).clone();
+        match merge_documents_three_way(&local, remote, &base) {
+            MergeDecision::FastForward(doc) => doc,
+            MergeDecision::Merged { doc, kind } => {
+                log::info!("Merged concurrent edits of notebook `{notebook_id}` ({kind:?})");
+                doc
+            }
+            MergeDecision::Conflict => {
+                let mut local_copy = local;
+                let copy_id = Uuid::new_v4().to_string();
+                let copy_title = drawcraft_sync::make_conflict_title(&local_copy.title);
+                local_copy.id = copy_id.clone();
+                local_copy.title = copy_title.clone();
+                let copy_hash = canonical_document_hash(&local_copy);
+                notice_titles.push(copy_title);
+                self.insert_conflict_copy_slot(&notebook_id, &copy_id, local_copy, &copy_hash);
+                remote.clone()
+            }
+        }
     }
 
     fn apply_remote_delete(&mut self, notebook_id: &str) -> bool {
@@ -3992,6 +4005,159 @@ mod tests {
                 .execute("profile.forgetServerAccount", &json!({}))
                 .is_err()
         );
+    }
+
+    fn remote_outcome(
+        acct: &ActiveAccountSession,
+        doc: &Document,
+        version: u64,
+    ) -> SyncCycleOutcome {
+        SyncCycleOutcome {
+            new_cursor: version,
+            refreshed_session: None,
+            server_user: acct.user.clone(),
+            accepted_uploads: Vec::new(),
+            accepted_folders: Vec::new(),
+            cleared_tombstones: Vec::new(),
+            resolved_conflicts: Vec::new(),
+            downloaded_updates: vec![RemoteNotebookUpdate {
+                notebook_id: doc.id.clone(),
+                version,
+                cursor: version,
+                deleted: false,
+                updated_at_ms: 100,
+                deleted_at_ms: None,
+                content_hash: canonical_document_hash(doc),
+                body_hash: canonical_document_body_hash(doc),
+                meta_hash: canonical_document_meta_hash(doc),
+                meta_updated_at_ms: 100,
+                document: Some(doc.clone()),
+            }],
+            downloaded_folders: Vec::new(),
+            updated_prefs: None,
+            ack_prefs: None,
+            prefs_conflict: None,
+            pushed_count: 0,
+            pulled_count: 1,
+            conflict_count: 0,
+            synced_at_ms: 100,
+        }
+    }
+
+    fn two_page_doc(id: &str) -> Document {
+        let mut doc = Document::new(800, 600);
+        doc.id = id.to_string();
+        doc.title = "Shared".to_string();
+        let _ = doc.add_page(None, None);
+        doc.sync_active_to_pages();
+        doc.pages[0].texts.push(Arc::new(drawcraft_doc::TextItem {
+            text: "page one".to_string(),
+            ..Default::default()
+        }));
+        doc.current_page = 0;
+        doc.load_active_from_pages();
+        doc
+    }
+
+    /// Replaces notebook `id` in the open library with `f` applied, as an offline edit.
+    fn edit_slot(session: &mut Session, id: &str, f: impl FnOnce(&mut Document)) {
+        let idx = session.find_slot_by_id(id).unwrap();
+        session.sync_active_notebook_slot();
+        let mut doc = (*session.notebooks[idx]).clone();
+        doc.sync_active_to_pages();
+        f(&mut doc);
+        doc.load_active_from_pages();
+        session.notebooks[idx] = Arc::new(doc);
+        if idx == session.active_notebook {
+            session.doc = Arc::clone(&session.notebooks[idx]);
+        }
+        session.sync_mark_slot_dirty(idx);
+    }
+
+    fn add_text(doc: &mut Document, page: usize, content: &str) {
+        doc.pages[page]
+            .texts
+            .push(Arc::new(drawcraft_doc::TextItem {
+                text: content.to_string(),
+                x: 300.0,
+                y: 400.0,
+                ..Default::default()
+            }));
+    }
+
+    #[test]
+    fn concurrent_edits_on_different_pages_merge_without_a_conflict_copy() {
+        let dir = temp_dir("merge_pages");
+        let mut session = Session::open_desktop_library(dir.0.clone());
+        let acct = fake_account("user-merge", "merge@example.com", "merge_user");
+        session.switch_to_authenticated_library(acct.clone(), AuthWorkspaceMode::SwitchOnly);
+        let shared = two_page_doc("nb-merge");
+        session
+            .apply_sync_outcome(remote_outcome(&acct, &shared, 1))
+            .unwrap();
+        let before = session.notebooks.len();
+
+        edit_slot(&mut session, "nb-merge", |d| add_text(d, 0, "local note"));
+        let mut remote = shared.clone();
+        remote.sync_active_to_pages();
+        add_text(&mut remote, 1, "remote note");
+        remote.load_active_from_pages();
+        session
+            .apply_sync_outcome(remote_outcome(&acct, &remote, 2))
+            .unwrap();
+
+        assert_eq!(session.notebooks.len(), before, "no conflict copy");
+        let idx = session.find_slot_by_id("nb-merge").unwrap();
+        let pages = session.notebooks[idx].resolved_pages();
+        assert!(pages[0].texts.iter().any(|t| t.text == "local note"));
+        assert!(pages[1].texts.iter().any(|t| t.text == "remote note"));
+        // The merge result is newer than the server copy and goes up on the next sync.
+        let meta = session.sync.manifest.meta("nb-merge").unwrap();
+        assert_eq!(meta.server_version, 2);
+        assert!(meta.cloud_dirty);
+        assert!(session.sync.manifest.merge_base("nb-merge").is_consistent());
+    }
+
+    #[test]
+    fn damaged_merge_base_keeps_a_conflict_copy_with_the_local_work() {
+        let dir = temp_dir("merge_corrupt");
+        let mut session = Session::open_desktop_library(dir.0.clone());
+        let acct = fake_account("user-corrupt", "corrupt@example.com", "corrupt_user");
+        session.switch_to_authenticated_library(acct.clone(), AuthWorkspaceMode::SwitchOnly);
+        let shared = two_page_doc("nb-corrupt");
+        session
+            .apply_sync_outcome(remote_outcome(&acct, &shared, 1))
+            .unwrap();
+        let before = session.notebooks.len();
+
+        edit_slot(&mut session, "nb-corrupt", |d| add_text(d, 0, "local work"));
+        if let Some(meta) = session
+            .sync
+            .manifest
+            .notebooks
+            .iter_mut()
+            .find(|m| m.notebook_id == "nb-corrupt")
+        {
+            let base = meta.merge_base.as_mut().unwrap();
+            base.page_hashes[0] = "garbage".to_string();
+        }
+        let mut remote = shared.clone();
+        remote.sync_active_to_pages();
+        add_text(&mut remote, 1, "remote work");
+        remote.load_active_from_pages();
+        session
+            .apply_sync_outcome(remote_outcome(&acct, &remote, 2))
+            .unwrap();
+
+        assert_eq!(session.notebooks.len(), before + 1, "conflict copy kept");
+        let has_text = |doc: &Document, needle: &str| {
+            doc.resolved_pages()
+                .iter()
+                .any(|p| p.texts.iter().any(|t| t.text == needle))
+        };
+        assert!(session.notebooks.iter().any(|d| has_text(d, "local work")));
+        let idx = session.find_slot_by_id("nb-corrupt").unwrap();
+        assert!(has_text(&session.notebooks[idx], "remote work"));
     }
 
     #[test]

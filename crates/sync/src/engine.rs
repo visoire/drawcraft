@@ -5,10 +5,9 @@ use drawcraft_sync_protocol::{
     AcceptedFolderSync, ConflictNotebookSync, LocalNotebookChange, MAX_PUSH_BATCH_SIZE,
     PruneToLocalRequest, RemoteFolderRecord, RemoteNotebookRecord, RemotePrefsRecord,
     SyncPullResponse, SyncPushRequest, SyncPushResponse, body_hash_matches_any_scheme,
-    canonical_document_body_hash, canonical_document_hash, canonical_document_meta_hash,
-    content_hash_matches_any_scheme, now_unix_ms,
+    canonical_document_body_hash, canonical_document_meta_hash, content_hash_matches_any_scheme,
+    now_unix_ms,
 };
-use uuid::Uuid;
 
 use crate::client::SyncHttpClient;
 use crate::types::{
@@ -18,16 +17,7 @@ use crate::types::{
 
 const TARGET_PUSH_CHUNK_BYTES: usize = 24 * 1024 * 1024;
 
-pub fn make_conflict_title(original_title: &str) -> String {
-    let base = original_title.trim();
-    if base.is_empty() {
-        "Untitled Notebook (Conflict Copy)".to_string()
-    } else if base.ends_with(" (Conflict Copy)") {
-        format!("{base} 2")
-    } else {
-        format!("{base} (Conflict Copy)")
-    }
-}
+pub use crate::merge::make_conflict_title;
 
 /// Pure step-by-step sync state machine shared by blocking desktop HTTP and async web `fetch`.
 pub struct SyncCycleDriver {
@@ -492,21 +482,10 @@ fn handle_conflict(
         let same_body = !remote.deleted
             && !remote.body_hash.is_empty()
             && body_hash_matches_any_scheme(&remote.body_hash, &local.doc);
+        // The server copy is downloaded below; applying it three-way merges the local edits and
+        // keeps a conflict copy only when they collide (see the engine's remote upsert).
         if !identical_content && !same_body {
             accum.conflict_count += 1;
-            let conflict_id = Uuid::new_v4().to_string();
-            let mut copy_doc = local.doc.clone();
-            let conflict_title = make_conflict_title(&copy_doc.title);
-            copy_doc.id = conflict_id.clone();
-            copy_doc.title = conflict_title.clone();
-            let local_hash = canonical_document_hash(&copy_doc);
-            accum.resolved_conflicts.push(ConflictResolutionCopy {
-                original_notebook_id: conflict.notebook_id.clone(),
-                conflict_notebook_id: conflict_id,
-                conflict_title,
-                local_doc: copy_doc,
-                local_hash,
-            });
         }
     } else if !remote.deleted {
         // Local tombstone conflicted with newer server edit -> clear tombstone & apply remote.

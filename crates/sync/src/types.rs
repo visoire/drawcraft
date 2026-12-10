@@ -9,6 +9,8 @@ use drawcraft_sync_protocol::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::merge::DocumentMergeBase;
+
 pub const GLOBAL_SYNC_FILE: &str = "active_session.json";
 pub const SYNC_MANIFEST_FILE: &str = "sync_manifest.json";
 pub const ACCOUNTS_DIR: &str = "accounts";
@@ -192,6 +194,9 @@ pub struct NotebookSyncMeta {
     pub last_error: Option<String>,
     #[serde(default)]
     pub conflict_of_notebook_id: Option<String>,
+    /// Last state shared with the server, used as the three-way merge ancestor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_base: Option<DocumentMergeBase>,
 }
 
 impl NotebookSyncMeta {
@@ -397,8 +402,51 @@ impl SyncManifest {
                 deleted_at_ms: None,
                 last_error: None,
                 conflict_of_notebook_id: None,
+                merge_base: None,
             });
         }
+    }
+
+    /// Stored merge ancestor of `notebook_id` (empty when none is known).
+    pub fn merge_base(&self, notebook_id: &str) -> DocumentMergeBase {
+        self.meta(notebook_id)
+            .and_then(|m| m.merge_base.clone())
+            .unwrap_or_default()
+    }
+
+    /// Records `doc` as the shared state of `notebook_id` (after an upload was accepted or a
+    /// server version was applied).
+    pub fn set_merge_base(&mut self, notebook_id: &str, doc: &Document) {
+        if let Some(meta) = self
+            .notebooks
+            .iter_mut()
+            .find(|m| m.notebook_id == notebook_id)
+        {
+            meta.merge_base = Some(DocumentMergeBase::from_document(doc));
+        }
+    }
+
+    /// Remembers the upload of `doc` (hash `content_hash`) for lost-acknowledgement recovery.
+    pub fn record_pending_push(&mut self, notebook_id: &str, doc: &Document, content_hash: &str) {
+        if let Some(meta) = self
+            .notebooks
+            .iter_mut()
+            .find(|m| m.notebook_id == notebook_id)
+        {
+            meta.merge_base
+                .get_or_insert_with(DocumentMergeBase::default)
+                .record_pending_push(doc, content_hash);
+        }
+    }
+
+    /// Promotes the pending upload of `notebook_id` to its ancestor when the server
+    /// acknowledged `acked_hash`. Returns `false` when there was no matching pending upload.
+    pub fn promote_pending_push(&mut self, notebook_id: &str, acked_hash: &str) -> bool {
+        self.notebooks
+            .iter_mut()
+            .find(|m| m.notebook_id == notebook_id)
+            .and_then(|m| m.merge_base.as_mut())
+            .is_some_and(|b| b.promote_pending_push(acked_hash))
     }
 
     pub fn mark_notebook_conflict(
@@ -504,6 +552,7 @@ impl SyncManifest {
                 deleted_at_ms: None,
                 last_error: None,
                 conflict_of_notebook_id: None,
+                merge_base: None,
             });
         }
     }

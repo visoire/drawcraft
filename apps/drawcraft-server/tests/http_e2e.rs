@@ -116,6 +116,7 @@ fn health_identifies_the_server_and_its_capabilities() {
     assert!(info.is_drawcraft_server());
     assert_eq!(info.hash_scheme, 3);
     assert!(info.supports(FEATURE_SYNC_WAIT));
+    assert!(info.supports(drawcraft_sync_protocol::FEATURE_MERGE_V1));
     assert!(info.registration_open);
 }
 
