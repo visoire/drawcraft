@@ -1,4 +1,4 @@
-//! `drawcraft-server` command line: `serve` (default) plus offline admin commands.
+﻿//! `drawcraft-server` command line: `serve` (default) plus offline admin commands.
 //!
 //! Admin commands open the database directly, so they run while the server is stopped.
 //! Every admin mutation is written to the audit log target `drawcraft_server::audit`.
@@ -46,39 +46,40 @@ struct Cli {
 #[derive(Debug, Clone, Args)]
 struct ServeArgs {
     /// Address to listen on. Use a reverse proxy with TLS for anything beyond the local machine.
-    #[arg(long, env = "DRAWCRAFT_BIND", default_value = DEFAULT_BIND_ADDR)]
+    #[arg(long, global = true, env = "DRAWCRAFT_BIND", default_value = DEFAULT_BIND_ADDR)]
     bind: SocketAddr,
 
     /// Refuse new account registrations.
-    #[arg(long, env = "DRAWCRAFT_REGISTRATION_CLOSED")]
+    #[arg(long, global = true, env = "DRAWCRAFT_REGISTRATION_CLOSED")]
     registration_closed: bool,
 
     /// Access token lifetime in hours (1..8760).
-    #[arg(long, env = "DRAWCRAFT_ACCESS_TTL_HOURS", default_value_t = DEFAULT_ACCESS_TTL_HOURS)]
+    #[arg(long, global = true, env = "DRAWCRAFT_ACCESS_TTL_HOURS", default_value_t = DEFAULT_ACCESS_TTL_HOURS)]
     access_ttl_hours: u64,
 
     /// Refresh token lifetime in days (1..3650).
-    #[arg(long, env = "DRAWCRAFT_REFRESH_TTL_DAYS", default_value_t = DEFAULT_REFRESH_TTL_DAYS)]
+    #[arg(long, global = true, env = "DRAWCRAFT_REFRESH_TTL_DAYS", default_value_t = DEFAULT_REFRESH_TTL_DAYS)]
     refresh_ttl_days: u64,
 
     /// Largest accepted notebook in MiB (1..512).
-    #[arg(long, env = "DRAWCRAFT_MAX_NOTEBOOK_MB", default_value_t = DEFAULT_MAX_NOTEBOOK_MB)]
+    #[arg(long, global = true, env = "DRAWCRAFT_MAX_NOTEBOOK_MB", default_value_t = DEFAULT_MAX_NOTEBOOK_MB)]
     max_notebook_mb: usize,
 
     /// Allowed browser origin (repeatable or comma-separated). `*` only on loopback binds.
     #[arg(
         long = "cors-origin",
+        global = true,
         env = "DRAWCRAFT_CORS_ORIGINS",
         value_delimiter = ','
     )]
     cors_origins: Vec<String>,
 
     /// Disable `POST /auth/check-email` (it reveals whether an email is registered).
-    #[arg(long, env = "DRAWCRAFT_DISABLE_EMAIL_CHECK")]
+    #[arg(long, global = true, env = "DRAWCRAFT_DISABLE_EMAIL_CHECK")]
     disable_email_check: bool,
 
     /// Accept aggregate counts of unsynced local accounts from clients (off by default).
-    #[arg(long, env = "DRAWCRAFT_LOCAL_DISCOVERY")]
+    #[arg(long, global = true, env = "DRAWCRAFT_LOCAL_DISCOVERY")]
     local_discovery: bool,
 }
 
