@@ -4,8 +4,9 @@ use std::ops::Range;
 use drawcraft_sync_protocol::{
     AcceptedFolderSync, ConflictNotebookSync, LocalNotebookChange, MAX_PUSH_BATCH_SIZE,
     PruneToLocalRequest, RemoteFolderRecord, RemoteNotebookRecord, RemotePrefsRecord,
-    SyncPullResponse, SyncPushRequest, SyncPushResponse, canonical_document_body_hash,
-    canonical_document_hash, canonical_document_meta_hash, now_unix_ms,
+    SyncPullResponse, SyncPushRequest, SyncPushResponse, body_hash_matches_any_scheme,
+    canonical_document_body_hash, canonical_document_hash, canonical_document_meta_hash,
+    content_hash_matches_any_scheme, now_unix_ms,
 };
 use uuid::Uuid;
 
@@ -483,10 +484,14 @@ fn handle_conflict(
         .find(|snap| snap.notebook_id == conflict.notebook_id);
 
     if let Some(local) = local_match {
-        let identical_content = !remote.deleted && remote.content_hash == local.content_hash;
+        // The record may come from a v1.0.0 peer (hash scheme 2); the `*_any_scheme` checks
+        // accept that only when the local copy has nothing scheme 2 ignores.
+        let identical_content = !remote.deleted
+            && (remote.content_hash == local.content_hash
+                || content_hash_matches_any_scheme(&remote.content_hash, &local.doc));
         let same_body = !remote.deleted
             && !remote.body_hash.is_empty()
-            && remote.body_hash == canonical_document_body_hash(&local.doc);
+            && body_hash_matches_any_scheme(&remote.body_hash, &local.doc);
         if !identical_content && !same_body {
             accum.conflict_count += 1;
             let conflict_id = Uuid::new_v4().to_string();

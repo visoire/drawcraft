@@ -1,7 +1,10 @@
 use drawcraft_doc::Document;
 use drawcraft_sync_protocol::{
-    AcceptedFolderSync, AcceptedNotebookSync, DEFAULT_SERVER_URL, LocalFolderChange,
-    LocalPrefsPush, ProtocolError, RemoteFolderRecord, RemotePrefsRecord, UserProfile, now_unix_ms,
+    AcceptedFolderSync, AcceptedNotebookSync, DEFAULT_SERVER_URL, HASH_SCHEME, LEGACY_HASH_SCHEME,
+    LocalFolderChange, LocalPrefsPush, ProtocolError, RemoteFolderRecord, RemotePrefsRecord,
+    UserProfile, canonical_document_body_hash, canonical_document_body_hash_v2,
+    canonical_document_hash, canonical_document_hash_v2, has_content_outside_hash_scheme_2,
+    now_unix_ms,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -257,6 +260,14 @@ pub struct SyncManifest {
     pub tombstones: Vec<NotebookTombstone>,
     #[serde(default)]
     pub last_sync_at_ms: Option<i64>,
+    /// Canonical hash scheme of the stored `last_synced_*hash` values. Manifests written by
+    /// DrawCraft v1.0.0 have no field and use scheme 2.
+    #[serde(default = "legacy_hash_scheme")]
+    pub hash_scheme: u32,
+}
+
+fn legacy_hash_scheme() -> u32 {
+    LEGACY_HASH_SCHEME
 }
 
 impl Default for SyncManifest {
@@ -273,11 +284,49 @@ impl Default for SyncManifest {
             folders: Vec::new(),
             tombstones: Vec::new(),
             last_sync_at_ms: None,
+            hash_scheme: HASH_SCHEME,
         }
     }
 }
 
 impl SyncManifest {
+    /// Upgrades stored synced hashes from an older canonical hash scheme to [`HASH_SCHEME`].
+    ///
+    /// `docs` maps notebook ids to the current local documents. A notebook whose stored hash
+    /// still equals its scheme-2 hash is rewritten to the scheme-3 hash, so an unchanged
+    /// notebook stays clean. Notebooks with images, study tapes or flashcards stay pending
+    /// instead: scheme 2 could not see edits to that content, so they are uploaded once.
+    /// Notebooks missing from `docs` keep their old hash and become dirty on the next check.
+    /// Returns `true` when the manifest changed; a no-op once the scheme is current.
+    pub fn migrate_hash_scheme(&mut self, docs: &[(&str, &Document)]) -> bool {
+        if self.hash_scheme >= HASH_SCHEME {
+            return false;
+        }
+        for meta in &mut self.notebooks {
+            let Some((_, doc)) = docs.iter().find(|(id, _)| *id == meta.notebook_id) else {
+                continue;
+            };
+            if meta.last_synced_hash.is_empty()
+                || meta.last_synced_hash != canonical_document_hash_v2(doc)
+            {
+                continue;
+            }
+            if has_content_outside_hash_scheme_2(doc) {
+                meta.cloud_dirty = true;
+                if meta.status == EntitySyncStatus::Synced {
+                    meta.status = EntitySyncStatus::PendingPush;
+                }
+                continue;
+            }
+            meta.last_synced_hash = canonical_document_hash(doc);
+            if meta.last_synced_body_hash == canonical_document_body_hash_v2(doc) {
+                meta.last_synced_body_hash = canonical_document_body_hash(doc);
+            }
+        }
+        self.hash_scheme = HASH_SCHEME;
+        true
+    }
+
     pub fn meta(&self, notebook_id: &str) -> Option<&NotebookSyncMeta> {
         self.notebooks
             .iter()

@@ -1963,9 +1963,24 @@ impl Session {
             }
         }
 
+        changed |= self.sync_migrate_hash_scheme();
         if changed {
             self.sync_persist_manifest();
         }
+    }
+
+    /// Rewrites manifest hashes stored by an older client to the current hash scheme. Needs
+    /// reconciled `slot_ids`; a no-op once the manifest is current.
+    pub(crate) fn sync_migrate_hash_scheme(&mut self) -> bool {
+        let docs: Vec<(&str, &Document)> = self
+            .sync
+            .slot_ids
+            .iter()
+            .zip(self.notebooks.iter())
+            .filter(|(id, _)| !id.is_empty())
+            .map(|(id, doc)| (id.as_str(), doc.as_ref()))
+            .collect();
+        self.sync.manifest.migrate_hash_scheme(&docs)
     }
 
     fn sync_init_from_disk(&mut self, is_placeholder: bool, owner: OwnerId) {
@@ -2856,6 +2871,12 @@ fn restore_web_bundle(bundle: &CachedLibraryBundle) -> Session {
     session.sync.prefs_dirty_pending = bundle.prefs_dirty_pending;
     session.sync.last_dirty_at_ms = bundle.last_dirty_at_ms;
     session.ensure_sync_vec_lens(count);
+    if session.sync_migrate_hash_scheme() && session.sync.manifest.pending_changes_count() > 0 {
+        session
+            .sync
+            .last_dirty_at_ms
+            .get_or_insert_with(now_unix_ms);
+    }
     session
 }
 

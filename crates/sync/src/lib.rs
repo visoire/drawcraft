@@ -118,6 +118,87 @@ mod tests {
         assert_eq!(loaded_manifest, manifest);
     }
 
+    /// Builds the manifest a v1.0.0 client wrote after syncing `doc` (scheme-2 hashes, no
+    /// `hash_scheme` field).
+    fn v1_0_0_manifest_for(doc: &Document) -> SyncManifest {
+        let json = serde_json::json!({
+            "schema_version": 2,
+            "owner_id": { "kind": "CloudUser", "id": "u1" },
+            "last_server_cursor": 4,
+            "prefs_version": 1,
+            "notebooks": [{
+                "notebook_id": doc.id,
+                "status": "Synced",
+                "server_version": 3,
+                "last_synced_hash": drawcraft_sync_protocol::canonical_document_hash_v2(doc),
+                "last_synced_body_hash":
+                    drawcraft_sync_protocol::canonical_document_body_hash_v2(doc),
+                "cloud_dirty": false,
+                "last_synced_at_ms": 1,
+            }],
+        });
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn v1_0_0_manifest_of_unchanged_notebook_migrates_to_zero_pending() {
+        use drawcraft_sync_protocol::{HASH_SCHEME, canonical_document_body_hash};
+        let doc = Document {
+            id: "nb-plain".to_string(),
+            title: "Plain".to_string(),
+            ..Default::default()
+        };
+        let mut manifest = v1_0_0_manifest_for(&doc);
+        assert_eq!(manifest.hash_scheme, 2, "missing field means scheme 2");
+        assert_eq!(manifest.pending_changes_count(), 0);
+
+        assert!(manifest.migrate_hash_scheme(&[("nb-plain", &doc)]));
+        assert_eq!(manifest.hash_scheme, HASH_SCHEME);
+        assert_eq!(manifest.pending_changes_count(), 0);
+        let meta = manifest.meta("nb-plain").unwrap();
+        assert_eq!(meta.last_synced_hash, canonical_document_hash(&doc));
+        assert_eq!(
+            meta.last_synced_body_hash,
+            canonical_document_body_hash(&doc)
+        );
+
+        // Marking with the current hash keeps it clean; a second migration is a no-op.
+        manifest.mark_notebook_dirty("nb-plain", &canonical_document_hash(&doc));
+        assert_eq!(manifest.pending_changes_count(), 0);
+        assert!(!manifest.migrate_hash_scheme(&[("nb-plain", &doc)]));
+        assert_eq!(SyncManifest::default().hash_scheme, HASH_SCHEME);
+    }
+
+    #[test]
+    fn v1_0_0_manifest_with_images_or_study_content_uploads_once() {
+        use std::sync::Arc;
+        let mut doc = Document {
+            id: "nb-img".to_string(),
+            ..Default::default()
+        };
+        doc.images
+            .push(Arc::new(drawcraft_doc::PageImage::default()));
+        doc.sync_active_to_pages();
+        let mut manifest = v1_0_0_manifest_for(&doc);
+        assert!(manifest.migrate_hash_scheme(&[("nb-img", &doc)]));
+        assert_eq!(manifest.pending_changes_count(), 1);
+        let meta = manifest.meta("nb-img").unwrap();
+        assert!(meta.cloud_dirty);
+        assert_eq!(meta.status, crate::EntitySyncStatus::PendingPush);
+        assert_eq!(meta.server_version, 3, "base version is kept for the push");
+
+        let mut cards = Document {
+            id: "nb-cards".to_string(),
+            ..Default::default()
+        };
+        cards
+            .flashcards
+            .push(drawcraft_doc::Flashcard::new(1, "q", "a", None, 0));
+        let mut manifest = v1_0_0_manifest_for(&cards);
+        manifest.migrate_hash_scheme(&[("nb-cards", &cards)]);
+        assert_eq!(manifest.pending_changes_count(), 1);
+    }
+
     #[test]
     fn conflict_title_generation_avoids_repeated_suffixes() {
         assert_eq!(
