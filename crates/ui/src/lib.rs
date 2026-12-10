@@ -23,6 +23,8 @@ pub mod icons;
 pub mod import;
 pub mod inspector;
 pub mod library_folders;
+#[cfg(not(target_arch = "wasm32"))]
+mod live_wait;
 pub mod modal;
 pub mod motion;
 pub mod page_format_picker;

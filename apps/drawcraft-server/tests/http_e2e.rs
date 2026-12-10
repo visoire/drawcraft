@@ -245,6 +245,48 @@ fn sync_wait_wakes_on_push_and_times_out_otherwise() {
 }
 
 #[test]
+fn second_device_long_poll_sees_a_push_within_a_second() {
+    let server = TestServer::start("live");
+    let client = SyncHttpClient::new();
+    let mut device_a = register(&client, &server.url(), "dee@example.org");
+    let device_b = client
+        .login(
+            &server.url(),
+            &LoginRequest {
+                email: Some("dee@example.org".to_string()),
+                username: String::new(),
+                password: "correct horse battery".to_string(),
+                device_name: None,
+            },
+            "device-b",
+        )
+        .unwrap();
+    let info = client.health(&server.url()).unwrap();
+    assert!(drawcraft_sync::server_supports_live_wait(&info));
+
+    let since = drawcraft_sync::RemoteWatermark::default();
+    let waiter = std::thread::spawn(move || {
+        let resp = SyncHttpClient::new()
+            .wait(&device_b, since, 20_000)
+            .unwrap();
+        (resp, Instant::now())
+    });
+    // Let B's long poll reach the server before A pushes.
+    std::thread::sleep(Duration::from_millis(300));
+    let pushed_at = Instant::now();
+    client
+        .push_with_refresh(
+            &mut device_a,
+            &push_request(&notebook("nb-live", "live"), 0),
+        )
+        .unwrap();
+    let (resp, woke_at) = waiter.join().unwrap();
+    assert!(resp.changed);
+    assert!(resp.server_cursor >= 1);
+    assert!(woke_at.duration_since(pushed_at) < Duration::from_secs(1));
+}
+
+#[test]
 fn responses_carry_security_and_cors_headers() {
     let server = TestServer::start("headers");
     let preflight = agent()

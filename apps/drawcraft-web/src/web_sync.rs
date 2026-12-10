@@ -26,6 +26,10 @@ pub fn dispatch_sync_command(
     evt_tx: mpsc::Sender<SyncWorkerEvent>,
     ctx: Option<egui::Context>,
 ) {
+    if let SyncWorkerCommand::WatchRemote { target } = cmd {
+        crate::web_live_sync::watch(target, evt_tx, ctx);
+        return;
+    }
     spawn_local(async move {
         let evt = execute_async_command(cmd).await;
         if let Some(event) = evt {
@@ -178,6 +182,8 @@ async fn execute_async_command(cmd: SyncWorkerCommand) -> Option<SyncWorkerEvent
                 fetch_json(&url, "POST", Some(&session.access_token), Some(&body)).await;
             None
         }
+        // Handled by `web_live_sync` before spawning.
+        SyncWorkerCommand::WatchRemote { .. } => None,
     }
 }
 
@@ -295,9 +301,20 @@ async fn exec_web_change_password(
     }
 }
 
-async fn web_health(server_url: &str) -> Result<ServerInfoResponse, SyncError> {
+/// Reads `/api/v1/health` and rejects servers that are not DrawCraft sync servers.
+pub(crate) async fn web_health(server_url: &str) -> Result<ServerInfoResponse, SyncError> {
     let base = normalize_server_url(server_url)?;
-    fetch_json::<(), ServerInfoResponse>(&format!("{base}/api/v1/health"), "GET", None, None).await
+    let info =
+        fetch_json::<(), ServerInfoResponse>(&format!("{base}/api/v1/health"), "GET", None, None)
+            .await?;
+    if info.is_drawcraft_server() {
+        return Ok(info);
+    }
+    Err(SyncError::Server {
+        status: 200,
+        code: drawcraft_sync_protocol::ERR_CODE_UNSUPPORTED_SERVICE.to_string(),
+        message: "This address is not a DrawCraft sync server. Check the server URL.".to_string(),
+    })
 }
 
 fn web_sync_err_event(err: &SyncError) -> SyncWorkerEvent {
@@ -545,6 +562,17 @@ async fn fetch_json<Req: Serialize, Resp: DeserializeOwned>(
     bearer: Option<&str>,
     body: Option<&Req>,
 ) -> Result<Resp, SyncError> {
+    fetch_json_with_signal(url, method, bearer, body, None).await
+}
+
+/// [`fetch_json`] that `signal` can cancel (live sync long polls).
+pub(crate) async fn fetch_json_with_signal<Req: Serialize, Resp: DeserializeOwned>(
+    url: &str,
+    method: &str,
+    bearer: Option<&str>,
+    body: Option<&Req>,
+    signal: Option<&web_sys::AbortSignal>,
+) -> Result<Resp, SyncError> {
     let window = web_sys::window()
         .ok_or_else(|| SyncError::Network("browser window unavailable".to_string()))?;
     let headers = web_sys::Headers::new()
@@ -566,6 +594,9 @@ async fn fetch_json<Req: Serialize, Resp: DeserializeOwned>(
     init.set_method(method);
     init.set_mode(web_sys::RequestMode::Cors);
     init.set_headers(&headers);
+    if let Some(signal) = signal {
+        init.set_signal(Some(signal));
+    }
     if let Some(payload) = body {
         let raw_json = serde_json::to_string(payload)
             .map_err(|e| SyncError::InvalidResponse(format!("JSON encode failed: {e}")))?;

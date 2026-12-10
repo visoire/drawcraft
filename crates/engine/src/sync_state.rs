@@ -10,11 +10,11 @@ use drawcraft_doc::{
 };
 use drawcraft_sync::{
     ActiveAccountSession, ActiveWorkspace, EntitySyncStatus, FolderSyncMeta, GLOBAL_SYNC_FILE,
-    GlobalSyncState, LocalNotebookSnapshot, LocalProfile, OwnerId, RemoteNotebookUpdate, SyncBatch,
-    SyncConnectionState, SyncCycleOutcome, SyncManifest, SyncStatusSummary, account_library_dir,
-    default_device_name, load_global_state, load_manifest, profile_library_dir,
-    sanitize_account_dir_segment, sanitize_client_id, sanitize_profile_nickname, save_global_state,
-    save_manifest,
+    GlobalSyncState, LocalNotebookSnapshot, LocalProfile, OwnerId, RemoteNotebookUpdate,
+    RemoteWatermark, SyncBatch, SyncConnectionState, SyncCycleOutcome, SyncManifest,
+    SyncStatusSummary, account_library_dir, default_device_name, load_global_state, load_manifest,
+    profile_library_dir, sanitize_account_dir_segment, sanitize_client_id,
+    sanitize_profile_nickname, save_global_state, save_manifest,
 };
 use drawcraft_sync_protocol::{
     DEFAULT_SERVER_URL, LocalDiscoveryReport, LocalFolderChange, LocalPrefsPush,
@@ -43,6 +43,18 @@ pub enum AuthWorkspaceMode {
     PromoteLocalProfile { source_profile_id: String },
     /// Merge an active local profile into an existing cloud account (preserves UUIDs, zero duplication).
     MergeLocalProfile { source_profile_id: String },
+}
+
+/// Result of [`Session::forget_server_account`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForgetAccountOutcome {
+    /// Nothing changed: this many unsynced changes would be lost. Ask, then confirm.
+    NeedsConfirmation { pending_changes: usize },
+    /// Signed out and removed this device's copy of the account.
+    Forgotten {
+        user_id: String,
+        discarded_changes: usize,
+    },
 }
 
 /// Summary of a notebook inside a local profile (for manual cloud transfer pickers).
@@ -833,6 +845,45 @@ impl Session {
         self.sync.sync_in_flight = false;
         self.sync_persist_global_state();
         self.load_local_profile_workspace(&target_id);
+    }
+
+    /// Signs out and removes this device's copy of the connected account (desktop account
+    /// directory or web cache bundle). Server data is untouched; revoking the sign-in on the
+    /// server is a separate network step for the host.
+    ///
+    /// With unsynced changes and `confirm == false` nothing changes and
+    /// [`ForgetAccountOutcome::NeedsConfirmation`] reports how many changes would be lost.
+    pub fn forget_server_account(&mut self, confirm: bool) -> Result<ForgetAccountOutcome, String> {
+        let Some(acct) = self.sync.global.session.clone() else {
+            return Err("no synced account is connected on this device".to_string());
+        };
+        let pending_changes = self.cloud_pending_changes_count();
+        if pending_changes > 0 && !confirm {
+            return Ok(ForgetAccountOutcome::NeedsConfirmation { pending_changes });
+        }
+        self.sign_out_to_local_library();
+        let user_id = acct.user.user_id;
+        self.sync.web_account_bundles.remove(&user_id);
+        if let Some(ref root) = self.sync.desktop_root {
+            let dir = account_library_dir(root, &user_id);
+            if dir.exists() {
+                fs::remove_dir_all(&dir)
+                    .map_err(|e| format!("failed to remove the local account copy: {e}"))?;
+            }
+        }
+        self.bump_revision();
+        Ok(ForgetAccountOutcome::Forgotten {
+            user_id,
+            discarded_changes: pending_changes,
+        })
+    }
+
+    /// Server cursor and preferences version this device has applied (long-poll watermark).
+    pub fn remote_watermark(&self) -> RemoteWatermark {
+        RemoteWatermark {
+            cursor: self.sync.manifest.last_server_cursor,
+            prefs_version: self.sync.manifest.prefs_version,
+        }
     }
 
     /// Moves all notebooks, trashed items, folders, and preferences from `source_profile_id`
@@ -3895,6 +3946,68 @@ mod tests {
                 .list_local_profile_notebooks(&a_local.local_profile_id)
                 .iter()
                 .any(|n| n.notebook_id == a_nb_id)
+        );
+    }
+
+    #[test]
+    fn forget_server_account_warns_then_removes_only_the_local_copy() {
+        let dir = temp_dir("forget_account");
+        let mut session = Session::open_desktop_library(dir.0.clone());
+        session
+            .execute(
+                "profile.completeFirstAccess",
+                &json!({ "nickname": "Local" }),
+            )
+            .unwrap();
+        let acct = fake_account("user-forget", "forget@example.com", "forget_me");
+        session.switch_to_authenticated_library(acct, AuthWorkspaceMode::SwitchOnly);
+        session
+            .execute("notebook.create", &json!({ "title": "Unsynced" }))
+            .unwrap();
+        let acct_dir = drawcraft_sync::account_library_dir(&dir.0, "user-forget");
+        assert!(acct_dir.exists());
+        assert!(session.cloud_pending_changes_count() > 0);
+
+        // Without confirmation nothing changes and the loss is reported.
+        let warned = session
+            .execute("profile.forgetServerAccount", &json!({}))
+            .unwrap();
+        assert_eq!(warned["forgotten"], false);
+        assert!(warned["pendingChanges"].as_u64().unwrap() > 0);
+        assert!(session.is_signed_in());
+        assert!(acct_dir.exists());
+
+        let done = session
+            .execute("profile.forgetServerAccount", &json!({ "confirm": true }))
+            .unwrap();
+        assert_eq!(done["forgotten"], true);
+        assert_eq!(done["userId"], "user-forget");
+        assert_eq!(done["signedIn"], false);
+        assert!(!session.is_signed_in());
+        assert!(!acct_dir.exists());
+        // The local profile stays.
+        assert_eq!(session.local_profiles().len(), 1);
+        assert!(
+            session
+                .execute("profile.forgetServerAccount", &json!({}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn remote_watermark_follows_the_manifest() {
+        let dir = temp_dir("watermark");
+        let mut session = Session::open_desktop_library(dir.0.clone());
+        use drawcraft_sync::RemoteWatermark;
+        assert_eq!(session.remote_watermark(), RemoteWatermark::default());
+        session.sync.manifest.last_server_cursor = 9;
+        session.sync.manifest.prefs_version = 3;
+        assert_eq!(
+            session.remote_watermark(),
+            RemoteWatermark {
+                cursor: 9,
+                prefs_version: 3
+            }
         );
     }
 }

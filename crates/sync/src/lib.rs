@@ -12,6 +12,7 @@
 
 pub mod client;
 pub mod engine;
+pub mod live;
 pub mod store;
 pub mod types;
 
@@ -20,6 +21,7 @@ pub use engine::{
     SyncCycleDriver, build_conflict_preview_if_needed, build_prune_to_local_request,
     make_conflict_title, outcome_from_full_pull, run_sync_cycle, run_sync_cycle_keep_local,
 };
+pub use live::{LiveWaitBackoff, RemoteWatermark, server_supports_live_wait};
 pub use store::{
     account_library_dir, default_device_name, inspect_local_accounts_in_library, load_global_state,
     load_manifest, profile_library_dir, sanitize_account_dir_segment, sanitize_client_id,

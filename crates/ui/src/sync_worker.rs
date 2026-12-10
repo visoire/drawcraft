@@ -4,7 +4,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use drawcraft_engine::AuthWorkspaceMode;
-use drawcraft_sync::{ActiveAccountSession, SyncBatch, SyncConflictPreview, SyncCycleOutcome};
+use drawcraft_sync::{
+    ActiveAccountSession, RemoteWatermark, SyncBatch, SyncConflictPreview, SyncCycleOutcome,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use drawcraft_sync::{
     SyncError, SyncHttpClient, build_conflict_preview_if_needed, outcome_from_full_pull,
@@ -25,6 +27,10 @@ use crate::DrawCraftApp;
 const AUTO_SYNC_DEBOUNCE_MS: f64 = 8_000.0;
 const AUTO_SYNC_IDLE_PULL_MS: f64 = 60_000.0;
 const DISCOVERY_REPORT_INTERVAL_MS: f64 = 45_000.0;
+/// Retry delay while syncing succeeds (reset value of `next_retry_delay_ms`).
+const HEALTHY_RETRY_DELAY_MS: f64 = 15_000.0;
+/// Smallest gap between two syncs started by live change notifications.
+const REMOTE_CHANGE_MIN_SPACING_MS: f64 = 1_000.0;
 
 pub enum SyncWorkerCommand {
     TestConnection {
@@ -88,9 +94,22 @@ pub enum SyncWorkerCommand {
     Logout {
         session: ActiveAccountSession,
     },
+    /// Starts, retargets (`Some`) or pauses (`None`) live sync long polling.
+    WatchRemote {
+        target: Option<WaitTarget>,
+    },
+}
+
+/// What live sync watches: the account session and the state already applied locally.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitTarget {
+    pub session: ActiveAccountSession,
+    pub since: RemoteWatermark,
 }
 
 pub enum SyncWorkerEvent {
+    /// The server reported changes past the watched watermark: sync now.
+    RemoteChanged,
     HealthOk {
         server_url: String,
         info: ServerInfoResponse,
@@ -291,6 +310,12 @@ pub(crate) struct BackgroundSyncWorker {
     last_discovery_sent: Option<(f64, LocalDiscoveryReport)>,
     last_discovery_check_ui_ms: Option<f64>,
     last_discovery_state_key: Option<(u64, bool, usize)>,
+    /// Last live-sync target handed to the host (`None` = paused).
+    last_watch: Option<Option<WaitTarget>>,
+    /// Set by [`SyncWorkerEvent::RemoteChanged`]; consumed by the next sync trigger.
+    remote_change_pending: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    live: Option<crate::live_wait::LiveWaiter>,
 }
 
 impl BackgroundSyncWorker {
@@ -303,6 +328,11 @@ impl BackgroundSyncWorker {
         let ctx_slot = Arc::clone(&repaint_ctx);
         let busy_flag = Arc::clone(&busy);
         let thread_evt_tx = evt_tx.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let live = Some(crate::live_wait::LiveWaiter::spawn(
+            evt_tx.clone(),
+            Arc::clone(&repaint_ctx),
+        ));
         #[cfg(not(target_arch = "wasm32"))]
         let handle = std::thread::Builder::new()
             .name("drawcraft-sync".to_string())
@@ -328,6 +358,10 @@ impl BackgroundSyncWorker {
             last_discovery_sent: None,
             last_discovery_check_ui_ms: None,
             last_discovery_state_key: None,
+            last_watch: None,
+            remote_change_pending: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            live,
         }
     }
 
@@ -337,10 +371,24 @@ impl BackgroundSyncWorker {
         {
             *guard = Some(ctx.clone());
         }
+        // Long polls run on their own thread so they never delay a sync.
+        if let SyncWorkerCommand::WatchRemote { target } = cmd {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(live) = &self.live {
+                live.watch(target);
+                return true;
+            }
+            let _ = target;
+            return false;
+        }
         self.cmd_tx.as_ref().is_some_and(|tx| tx.send(cmd).is_ok())
     }
 
     pub(crate) fn shutdown(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(mut live) = self.live.take() {
+            live.shutdown();
+        }
         self.cmd_tx = None;
         if !self.busy.load(Ordering::Relaxed)
             && let Some(handle) = self.handle.take()
@@ -547,15 +595,15 @@ pub(crate) fn poll_and_tick(app: &mut DrawCraftApp, ctx: &egui::Context, now_ui_
         }
     }
 
-    if !app.session.is_signed_in()
-        || !app.session.is_viewing_cloud()
-        || app.session.is_sync_in_flight()
-        || app.sync_worker.pending_outcome.is_some()
-        || app.view.account.pending_conflict.is_some()
-        || app.session.needs_initial_nickname()
-        || !can_mutate_docs
-        || !app.session.is_sync_persistence_enabled()
-    {
+    let sync_ready = app.session.is_signed_in()
+        && app.session.is_viewing_cloud()
+        && !app.session.is_sync_in_flight()
+        && app.sync_worker.pending_outcome.is_none()
+        && app.view.account.pending_conflict.is_none()
+        && !app.session.needs_initial_nickname()
+        && app.session.is_sync_persistence_enabled();
+    update_live_watch(app, ctx, sync_ready);
+    if !sync_ready || !can_mutate_docs {
         return;
     }
 
@@ -575,10 +623,50 @@ pub(crate) fn poll_and_tick(app: &mut DrawCraftApp, ctx: &egui::Context, now_ui_
     let periodic_pull =
         elapsed_since_last >= AUTO_SYNC_IDLE_PULL_MS.max(app.sync_worker.next_retry_delay_ms);
 
-    if should_startup_sync || has_dirty_ready || periodic_pull {
+    // Live changes sync at once while syncing is healthy; after failures they wait for the
+    // regular backoff, so a failing sync never turns into a tight loop.
+    let remote_changed = app.sync_worker.remote_change_pending
+        && elapsed_since_last >= REMOTE_CHANGE_MIN_SPACING_MS
+        && (app.sync_worker.next_retry_delay_ms <= HEALTHY_RETRY_DELAY_MS
+            || elapsed_since_last >= app.sync_worker.next_retry_delay_ms);
+    if app.sync_worker.remote_change_pending && !remote_changed {
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+    if should_startup_sync || has_dirty_ready || periodic_pull || remote_changed {
         app.sync_worker.startup_sync_queued = true;
+        app.sync_worker.remote_change_pending = false;
         trigger_manual_sync(app, ctx);
     }
+}
+
+/// Keeps live sync pointed at the applied watermark while the account is ready to sync,
+/// and pauses it otherwise (signed out, local profile, conflict open, sync in flight).
+/// Sends only when the target changes.
+fn update_live_watch(app: &mut DrawCraftApp, ctx: &egui::Context, sync_ready: bool) {
+    let desired = if sync_ready && !app.sync_worker.remote_change_pending {
+        app.session
+            .active_account_session()
+            .cloned()
+            .map(|session| WaitTarget {
+                session,
+                since: app.session.remote_watermark(),
+            })
+    } else {
+        None
+    };
+    if app.sync_worker.last_watch.as_ref() == Some(&desired) {
+        return;
+    }
+    // Pausing a waiter that was never started is not worth a message.
+    if desired.is_none() && app.sync_worker.last_watch.is_none() {
+        return;
+    }
+    app.sync_worker.last_watch = Some(desired.clone());
+    let _ = dispatch_command(
+        app,
+        Some(ctx),
+        SyncWorkerCommand::WatchRemote { target: desired },
+    );
 }
 
 fn drain_worker_events(app: &mut DrawCraftApp, ctx: &egui::Context) {
@@ -624,6 +712,12 @@ pub(crate) fn apply_worker_event(
     evt: SyncWorkerEvent,
 ) {
     match evt {
+        SyncWorkerEvent::RemoteChanged => {
+            app.sync_worker.remote_change_pending = true;
+            // The waiter paused itself; the next tick hands it the new watermark.
+            app.sync_worker.last_watch = Some(None);
+            ctx.request_repaint();
+        }
         SyncWorkerEvent::HealthOk { server_url, info } => {
             app.session.set_network_offline_state(false);
             app.view.account.apply_health_ok(server_url, info);
@@ -945,6 +1039,8 @@ fn execute_worker_command(
             let _ = client.logout(&session);
             None
         }
+        // Routed to the live-sync thread by `BackgroundSyncWorker::send`.
+        SyncWorkerCommand::WatchRemote { .. } => None,
     }
 }
 

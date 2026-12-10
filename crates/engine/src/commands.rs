@@ -527,6 +527,11 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Remove a non-last local profile from this device",
     },
     CommandSpec {
+        id: "profile.forgetServerAccount",
+        label: "Forget Synced Account on This Device",
+        description: "Sign out and delete this device's copy of the synced account; warns first when unsynced changes would be lost (server data is kept)",
+    },
+    CommandSpec {
         id: "studyTape.add",
         label: "Add Study Tape",
         description: "Place a hidden study tape over a rectangle of the active page",
@@ -1339,6 +1344,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "profile.rename" => cmd_profile_rename(session, id, params),
         "profile.switch" => cmd_profile_switch(session, id, params),
         "profile.delete" => cmd_profile_delete(session, id, params),
+        "profile.forgetServerAccount" => cmd_profile_forget_server_account(session, id, params),
         "studyTape.add" => crate::study::cmd_tape_add(session, id, params),
         "studyTape.reveal" => crate::study::cmd_tape_reveal(session, id, params),
         "studyTape.remove" => crate::study::cmd_tape_remove(session, id, params),
@@ -1381,6 +1387,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "profile.rename"
                     | "profile.switch"
                     | "profile.delete"
+                    | "profile.forgetServerAccount"
                     | "sync.signOut"
                     | "sync.transferNotebook"
                     | "sync.migrateLocalAccount"
@@ -6312,6 +6319,46 @@ fn cmd_profile_delete(
         .delete_local_profile(&p.profile_id)
         .map_err(|reason| invalid(id, reason))?;
     Ok(json!({ "deletedProfileId": p.profile_id }))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ForgetServerAccountParams {
+    /// Discard unsynced changes when there are any.
+    confirm: bool,
+}
+
+fn cmd_profile_forget_server_account(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: ForgetServerAccountParams = if params.is_null() {
+        ForgetServerAccountParams::default()
+    } else {
+        parse_params(id, params)?
+    };
+    match session
+        .forget_server_account(p.confirm)
+        .map_err(|reason| invalid(id, reason))?
+    {
+        crate::ForgetAccountOutcome::NeedsConfirmation { pending_changes } => Ok(json!({
+            "forgotten": false,
+            "pendingChanges": pending_changes,
+            "warning": format!(
+                "{pending_changes} change(s) have not been uploaded and would be lost. Sync first, or repeat with confirm=true."
+            ),
+        })),
+        crate::ForgetAccountOutcome::Forgotten {
+            user_id,
+            discarded_changes,
+        } => Ok(json!({
+            "forgotten": true,
+            "userId": user_id,
+            "discardedChanges": discarded_changes,
+            "signedIn": session.is_signed_in(),
+        })),
+    }
 }
 
 #[derive(Deserialize)]

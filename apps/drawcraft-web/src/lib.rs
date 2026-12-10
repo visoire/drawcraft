@@ -15,6 +15,8 @@ pub mod web_keyboard;
 #[cfg(target_arch = "wasm32")]
 mod web_files;
 #[cfg(target_arch = "wasm32")]
+mod web_live_sync;
+#[cfg(target_arch = "wasm32")]
 mod web_storage;
 #[cfg(target_arch = "wasm32")]
 mod web_stylus;

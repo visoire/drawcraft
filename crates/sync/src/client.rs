@@ -15,7 +15,13 @@ use drawcraft_sync_protocol::{
 };
 
 #[cfg(not(target_arch = "wasm32"))]
-use drawcraft_sync_protocol::{ApiErrorBody, HASH_SCHEME_HEADER, normalize_server_url};
+use drawcraft_sync_protocol::{
+    ApiErrorBody, ERR_CODE_UNSUPPORTED_SERVICE, HASH_SCHEME_HEADER, SyncWaitResponse,
+    clamp_wait_timeout_ms, normalize_server_url,
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::live::{LIVE_WAIT_TRANSPORT_SLACK_MS, RemoteWatermark};
 #[cfg(not(target_arch = "wasm32"))]
 use serde::Serialize;
 #[cfg(not(target_arch = "wasm32"))]
@@ -71,11 +77,46 @@ impl SyncHttpClient {
         }
     }
 
+    /// Reads `/api/v1/health` and rejects servers that do not identify as DrawCraft sync
+    /// servers (`unsupported_service`): another product's API would accept uploads it cannot
+    /// store faithfully.
     pub fn health(&self, server_url: &str) -> Result<ServerInfoResponse, SyncError> {
         let base = normalize_server_url(server_url)?;
         let resp = self
             .agent
             .get(&format!("{base}/api/v1/health"))
+            .call()
+            .map_err(map_transport_error)?;
+        let info: ServerInfoResponse = decode_json_response(resp)?;
+        ensure_drawcraft_server(info)
+    }
+
+    /// Long poll: returns once the account moved past `since` (cursor or preferences
+    /// version) or with `changed: false` after `timeout_ms` (clamped by the server).
+    /// Never refreshes tokens: a refresh token is single-use, so only the regular sync cycle,
+    /// which hands the new session back to the UI, may rotate it.
+    pub fn wait(
+        &self,
+        session: &ActiveAccountSession,
+        since: RemoteWatermark,
+        timeout_ms: u64,
+    ) -> Result<SyncWaitResponse, SyncError> {
+        let timeout_ms = clamp_wait_timeout_ms(Some(timeout_ms));
+        let url = format!(
+            "{}/api/v1/sync/wait?{}",
+            session.server_url,
+            since.wait_query(timeout_ms)
+        );
+        let resp = self
+            .agent
+            .get(&url)
+            .config()
+            .timeout_global(Some(Duration::from_millis(
+                timeout_ms + LIVE_WAIT_TRANSPORT_SLACK_MS,
+            )))
+            .build()
+            .header("Authorization", &format!("Bearer {}", session.access_token))
+            .header(HASH_SCHEME_HEADER, HASH_SCHEME_VALUE)
             .call()
             .map_err(map_transport_error)?;
         decode_json_response(resp)
@@ -544,6 +585,35 @@ fn session_from_auth(
         refresh_expires_at_ms: auth.refresh_expires_at_ms,
         device_name: device_name.to_string(),
         last_auth_ms: now_unix_ms(),
+    }
+}
+
+/// Accepts only servers that identify as DrawCraft sync servers.
+#[cfg(not(target_arch = "wasm32"))]
+fn ensure_drawcraft_server(info: ServerInfoResponse) -> Result<ServerInfoResponse, SyncError> {
+    if info.is_drawcraft_server() {
+        return Ok(info);
+    }
+    Err(SyncError::Server {
+        status: 200,
+        code: ERR_CODE_UNSUPPORTED_SERVICE.to_string(),
+        message: "This address is not a DrawCraft sync server. Check the server URL.".to_string(),
+    })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn only_drawcraft_servers_are_accepted() {
+    let mut info: ServerInfoResponse = serde_json::from_str(
+        r#"{"status":"ok","service":"drawcraft-server","version":"1.1.0","protocol_version":1,
+            "registration_open":true,"storage_engine":"redb","max_notebook_bytes":1}"#,
+    )
+    .unwrap();
+    assert!(ensure_drawcraft_server(info.clone()).is_ok());
+    info.service = "some-other-server".to_string();
+    match ensure_drawcraft_server(info) {
+        Err(SyncError::Server { code, .. }) => assert_eq!(code, ERR_CODE_UNSUPPORTED_SERVICE),
+        other => panic!("expected unsupported_service, got {other:?}"),
     }
 }
 

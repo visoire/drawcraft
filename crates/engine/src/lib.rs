@@ -27,7 +27,9 @@ pub use drawcraft_format::looks_like_package_bytes;
 /// Tiered storage model (hot LRU, byte caps, revision-bound flush) for UI shells.
 pub use drawcraft_storage as storage;
 pub use library::{TrashedNotebook, default_library_dir};
-pub use sync_state::{AuthWorkspaceMode, LocalMigrationSummary, LocalNotebookEntry};
+pub use sync_state::{
+    AuthWorkspaceMode, ForgetAccountOutcome, LocalMigrationSummary, LocalNotebookEntry,
+};
 
 use std::sync::Arc;
 
