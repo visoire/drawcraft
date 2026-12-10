@@ -269,6 +269,122 @@ const EXT_TAG_SHAPES_AND_RICH_TEXT: u8 = 7;
 const EXT_TAG_DOCUMENT_IDENTITY: u8 = 8;
 /// DrawCraft extension: per-page study tapes plus the notebook flashcard deck.
 const EXT_TAG_STUDY_ITEMS: u8 = 9;
+/// Length-prefixed extension container (`sub_tag: u8`, `len: varint`, `payload`). Decoders skip
+/// sub-tags they do not know, so every extension added after 1.0 lives inside it.
+const EXT_TAG_CONTAINER: u8 = 0x7F;
+/// Container sub-tag: per-element draw order (same payload layout as `.pcraft` tag 9).
+const SUB_TAG_ELEMENT_Z_ORDER: u8 = 32;
+/// Container sub-tag: per-element group ids (same payload layout as `.pcraft` tag 10).
+const SUB_TAG_ELEMENT_GROUPS: u8 = 33;
+/// Container sub-tag: vector SVG payloads of page images (same layout as `.pcraft` tag 11).
+const SUB_TAG_IMAGE_SVGS: u8 = 34;
+/// `.pcraft` (0.9.6 and later) tag numbers. Only valid in files with [`LEGACY_BINARY_MAGIC`].
+const PCRAFT_EXT_TAG_ELEMENT_Z_ORDER: u8 = 9;
+const PCRAFT_EXT_TAG_ELEMENT_GROUPS: u8 = 10;
+const PCRAFT_EXT_TAG_IMAGE_SVGS: u8 = 11;
+/// Upper bound for one embedded SVG payload.
+const MAX_IMAGE_SVG_BYTES: usize = 16 * 1024 * 1024;
+
+/// Extension tag numbering of a binary v2 file, chosen by its magic (the two lines assigned
+/// tags 9 and up independently).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExtTagTable {
+    /// `DCFT`, `SCFT`, `NCFT`: tag 9 = study items, newer extensions in [`EXT_TAG_CONTAINER`].
+    DrawCraft,
+    /// `PCFT`: tag 9 = element z-order, 10 = element groups, 11 = image SVGs.
+    Pcraft,
+}
+
+/// Extension blocks known to the decoder, independent of their tag number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ext {
+    PageObjects,
+    TextBoxWidths,
+    TextLinks,
+    PdfBackdrops,
+    LibraryMeta,
+    PageExtrasAndTemplates,
+    ShapesAndRichText,
+    DocumentIdentity,
+    StudyItems,
+    ElementZOrder,
+    ElementGroups,
+    ImageSvgs,
+    Container,
+}
+
+impl ExtTagTable {
+    fn for_file(bytes: &[u8]) -> Self {
+        if bytes.starts_with(LEGACY_BINARY_MAGIC) {
+            Self::Pcraft
+        } else {
+            Self::DrawCraft
+        }
+    }
+
+    fn classify(self, tag: u8) -> Option<Ext> {
+        Some(match (self, tag) {
+            (_, EXT_TAG_PAGE_OBJECTS) => Ext::PageObjects,
+            (_, EXT_TAG_TEXT_BOX_WIDTHS) => Ext::TextBoxWidths,
+            (_, EXT_TAG_TEXT_LINKS) => Ext::TextLinks,
+            (_, EXT_TAG_PDF_BACKDROPS) => Ext::PdfBackdrops,
+            (_, EXT_TAG_LIBRARY_META) => Ext::LibraryMeta,
+            (_, EXT_TAG_PAGE_EXTRAS_AND_TEMPLATES) => Ext::PageExtrasAndTemplates,
+            (_, EXT_TAG_SHAPES_AND_RICH_TEXT) => Ext::ShapesAndRichText,
+            (_, EXT_TAG_DOCUMENT_IDENTITY) => Ext::DocumentIdentity,
+            (Self::DrawCraft, EXT_TAG_STUDY_ITEMS) => Ext::StudyItems,
+            (Self::DrawCraft, EXT_TAG_CONTAINER) => Ext::Container,
+            (Self::Pcraft, PCRAFT_EXT_TAG_ELEMENT_Z_ORDER) => Ext::ElementZOrder,
+            (Self::Pcraft, PCRAFT_EXT_TAG_ELEMENT_GROUPS) => Ext::ElementGroups,
+            (Self::Pcraft, PCRAFT_EXT_TAG_IMAGE_SVGS) => Ext::ImageSvgs,
+            _ => return None,
+        })
+    }
+}
+
+impl Ext {
+    fn from_container_sub_tag(sub_tag: u8) -> Option<Self> {
+        match sub_tag {
+            SUB_TAG_ELEMENT_Z_ORDER => Some(Self::ElementZOrder),
+            SUB_TAG_ELEMENT_GROUPS => Some(Self::ElementGroups),
+            SUB_TAG_IMAGE_SVGS => Some(Self::ImageSvgs),
+            _ => None,
+        }
+    }
+
+    /// Blocks that index into page objects and therefore must follow [`Ext::PageObjects`].
+    fn needs_page_objects(self) -> bool {
+        matches!(
+            self,
+            Self::TextBoxWidths | Self::TextLinks | Self::ShapesAndRichText | Self::ImageSvgs
+        )
+    }
+}
+
+/// Tracks which extension blocks were already read; each may appear once (the container
+/// itself may repeat, its known sub-tags may not).
+#[derive(Default)]
+struct SeenExtensions(u32);
+
+impl SeenExtensions {
+    fn bit(ext: Ext) -> u32 {
+        1 << (ext as u32)
+    }
+
+    fn allows(&self, ext: Ext) -> bool {
+        if ext == Ext::Container {
+            return true;
+        }
+        if ext.needs_page_objects() && self.0 & Self::bit(Ext::PageObjects) == 0 {
+            return false;
+        }
+        self.0 & Self::bit(ext) == 0
+    }
+
+    fn mark(&mut self, ext: Ext) {
+        self.0 |= Self::bit(ext);
+    }
+}
 
 fn write_f32(out: &mut Vec<u8>, v: f32) {
     out.extend_from_slice(&v.to_le_bytes());
@@ -1080,64 +1196,138 @@ fn read_text_widths_extension(
 fn read_page_extensions(
     r: &mut Reader<'_>,
     pages: &mut [NotebookPage],
+    table: ExtTagTable,
 ) -> Result<DecodedExtensions, FormatError> {
     let mut ext = DecodedExtensions::default();
-    let mut seen_objects = false;
-    let mut seen_text_widths = false;
-    let mut seen_text_links = false;
-    let mut seen_pdf_backdrops = false;
-    let mut seen_library_meta = false;
-    let mut seen_page_extras = false;
-    let mut seen_shapes_rich_text = false;
-    let mut seen_identity = false;
-    let mut seen_study = false;
+    let mut seen = SeenExtensions::default();
     while r.has_remaining() {
         let tag = r.read_u8()?;
-        match tag {
-            EXT_TAG_PAGE_OBJECTS if !seen_objects => {
-                seen_objects = true;
-                read_page_objects_extension(r, pages)?;
-            }
-            EXT_TAG_TEXT_BOX_WIDTHS if seen_objects && !seen_text_widths => {
-                seen_text_widths = true;
-                read_text_widths_extension(r, pages)?;
-            }
-            EXT_TAG_TEXT_LINKS if seen_objects && !seen_text_links => {
-                seen_text_links = true;
-                read_text_links_extension(r, pages)?;
-            }
-            EXT_TAG_PDF_BACKDROPS if !seen_pdf_backdrops => {
-                seen_pdf_backdrops = true;
-                read_pdf_backdrops_extension(r, &mut ext.pdf_documents, pages)?;
-            }
-            EXT_TAG_LIBRARY_META if !seen_library_meta => {
-                seen_library_meta = true;
-                read_library_meta_extension(r, &mut ext)?;
-            }
-            EXT_TAG_PAGE_EXTRAS_AND_TEMPLATES if !seen_page_extras => {
-                seen_page_extras = true;
-                read_page_extras_extension(r, &mut ext.image_templates, pages)?;
-            }
-            EXT_TAG_SHAPES_AND_RICH_TEXT if seen_objects && !seen_shapes_rich_text => {
-                seen_shapes_rich_text = true;
-                read_shapes_and_rich_text_extension(r, pages)?;
-            }
-            EXT_TAG_DOCUMENT_IDENTITY if !seen_identity => {
-                seen_identity = true;
-                read_document_identity_extension(r, &mut ext)?;
-            }
-            EXT_TAG_STUDY_ITEMS if !seen_study => {
-                seen_study = true;
-                read_study_items_extension(r, pages, &mut ext.flashcards)?;
-            }
-            _ => {
-                return Err(FormatError::BinaryCorrupt(format!(
-                    "unknown binary extension tag {tag}"
-                )));
-            }
-        }
+        let Some(kind) = table.classify(tag).filter(|kind| seen.allows(*kind)) else {
+            return Err(FormatError::BinaryCorrupt(format!(
+                "unknown binary extension tag {tag}"
+            )));
+        };
+        seen.mark(kind);
+        read_extension(kind, r, pages, &mut ext, &mut seen)?;
     }
     Ok(ext)
+}
+
+fn read_extension(
+    kind: Ext,
+    r: &mut Reader<'_>,
+    pages: &mut [NotebookPage],
+    ext: &mut DecodedExtensions,
+    seen: &mut SeenExtensions,
+) -> Result<(), FormatError> {
+    match kind {
+        Ext::PageObjects => read_page_objects_extension(r, pages),
+        Ext::TextBoxWidths => read_text_widths_extension(r, pages),
+        Ext::TextLinks => read_text_links_extension(r, pages),
+        Ext::PdfBackdrops => read_pdf_backdrops_extension(r, &mut ext.pdf_documents, pages),
+        Ext::LibraryMeta => read_library_meta_extension(r, ext),
+        Ext::PageExtrasAndTemplates => {
+            read_page_extras_extension(r, &mut ext.image_templates, pages)
+        }
+        Ext::ShapesAndRichText => read_shapes_and_rich_text_extension(r, pages),
+        Ext::DocumentIdentity => read_document_identity_extension(r, ext),
+        Ext::StudyItems => read_study_items_extension(r, pages, &mut ext.flashcards),
+        Ext::ElementZOrder => skip_element_layer_extension(r, pages, "element z-order"),
+        Ext::ElementGroups => skip_element_layer_extension(r, pages, "element group"),
+        Ext::ImageSvgs => skip_image_svgs_extension(r, pages),
+        Ext::Container => read_container_extension(r, pages, seen),
+    }
+}
+
+/// Reads one [`EXT_TAG_CONTAINER`] block. Unknown sub-tags are skipped; a known sub-tag must
+/// appear at most once and consume exactly its payload.
+fn read_container_extension(
+    r: &mut Reader<'_>,
+    pages: &mut [NotebookPage],
+    seen: &mut SeenExtensions,
+) -> Result<(), FormatError> {
+    let sub_tag = r.read_u8()?;
+    let max_len = r.remaining();
+    let len = r.read_varint_usize(max_len, "extension container")?;
+    let mut sub = Reader::new(r.read_bytes(len)?);
+    let Some(kind) = Ext::from_container_sub_tag(sub_tag) else {
+        log::warn!("skipping unknown binary extension sub-tag {sub_tag} ({len} bytes)");
+        return Ok(());
+    };
+    if !seen.allows(kind) {
+        return Err(FormatError::BinaryCorrupt(format!(
+            "unexpected or duplicate binary extension sub-tag {sub_tag}"
+        )));
+    }
+    seen.mark(kind);
+    match kind {
+        Ext::ElementZOrder => skip_element_layer_extension(&mut sub, pages, "element z-order")?,
+        Ext::ElementGroups => skip_element_layer_extension(&mut sub, pages, "element group")?,
+        _ => skip_image_svgs_extension(&mut sub, pages)?,
+    }
+    if sub.has_remaining() {
+        return Err(FormatError::BinaryCorrupt(format!(
+            "binary extension sub-tag {sub_tag} has {} trailing bytes",
+            sub.remaining()
+        )));
+    }
+    Ok(())
+}
+
+/// Validates per-element layer data (draw order or group ids): for every page and each of
+/// strokes, texts, shapes and images a count followed by `(index, value)` pairs.
+///
+/// The document model has no layer fields yet, so the values are checked and then dropped.
+fn skip_element_layer_extension(
+    r: &mut Reader<'_>,
+    pages: &[NotebookPage],
+    label: &str,
+) -> Result<(), FormatError> {
+    let mut dropped = 0usize;
+    for page in pages {
+        for len in [
+            page.strokes.len(),
+            page.texts.len(),
+            page.shapes.len(),
+            page.images.len(),
+        ] {
+            let count = r.read_varint_usize(len, label)?;
+            let max_idx = len.saturating_sub(1);
+            for _ in 0..count {
+                r.read_varint_usize(max_idx, label)?;
+                r.read_varint()?;
+            }
+            dropped += count;
+        }
+    }
+    if dropped > 0 {
+        log::warn!("dropping {dropped} {label} entries: not supported by this version");
+    }
+    Ok(())
+}
+
+/// Validates vector SVG payloads attached to page images (`index`, `len`, bytes per entry).
+///
+/// The document model cannot hold SVG markup yet, so the payloads are checked and then dropped.
+fn skip_image_svgs_extension(
+    r: &mut Reader<'_>,
+    pages: &[NotebookPage],
+) -> Result<(), FormatError> {
+    let mut dropped = 0usize;
+    for page in pages {
+        let count = r.read_varint_usize(page.images.len(), "image svg")?;
+        let max_idx = page.images.len().saturating_sub(1);
+        for _ in 0..count {
+            r.read_varint_usize(max_idx, "image svg index")?;
+            let svg_len = r.read_varint_usize(MAX_IMAGE_SVG_BYTES, "image svg bytes")?;
+            r.read_bytes(svg_len)?;
+        }
+        dropped += count;
+    }
+    if dropped > 0 {
+        log::warn!("dropping {dropped} image SVG payloads: not supported by this version");
+    }
+    Ok(())
 }
 
 fn write_shapes_and_rich_text_extension(out: &mut Vec<u8>, pages: &[NotebookPage]) {
@@ -1976,7 +2166,7 @@ pub fn decode_binary_v2(bytes: &[u8]) -> Result<Document, FormatError> {
         page.strokes = strokes;
         pages.push(page);
     }
-    let ext = read_page_extensions(&mut r, &mut pages)?;
+    let ext = read_page_extensions(&mut r, &mut pages, ExtTagTable::for_file(bytes))?;
 
     let first = &pages[0];
     let mut doc = Document::new(first.width, first.height);

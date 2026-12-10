@@ -9,6 +9,7 @@ description = "Native .dcraft compressed binary (v2) and JSON (v1) document seri
 drawcraft-color.workspace = true
 drawcraft-doc.workspace = true
 flate2.workspace = true
+log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

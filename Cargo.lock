@@ -835,6 +835,7 @@ dependencies = [
  "drawcraft-color",
  "drawcraft-doc",
  "flate2",
+ "log",
  "serde",
  "serde_json",
  "sha2",
