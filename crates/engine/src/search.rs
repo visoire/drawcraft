@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::commands::{invalid, parse_params};
+use crate::ocr::{OcrSource, cached_text, sources_of};
 use crate::{EngineError, Session};
 
 /// Longest accepted query, in characters.
@@ -89,7 +90,8 @@ impl SearchCache {
 #[serde(deny_unknown_fields)]
 struct SearchParams {
     query: String,
-    /// Any of `text` and `pdf`; all sources when missing.
+    /// Any of `text`, `pdf` and `ocr`; all sources when missing. `ocr` searches only pages that
+    /// were read with `ocr.recognizePage`; a search never starts a recognition.
     sources: Option<Vec<String>>,
     case_sensitive: Option<bool>,
     from_page: Option<u32>,
@@ -130,13 +132,22 @@ fn fold_query(query: &str, case_sensitive: bool) -> Option<Vec<char>> {
 
 /// Character index of every non-overlapping occurrence of `needle` in `hay`.
 fn find_all(hay: &[char], needle: &[char]) -> Vec<usize> {
+    find_all_with(hay, needle, |h, n| h == n)
+}
+
+/// Like [`find_all`] with a custom test for one pair of characters (hay character, needle character).
+fn find_all_with(hay: &[char], needle: &[char], same: impl Fn(char, char) -> bool) -> Vec<usize> {
     let mut out = Vec::new();
     if needle.is_empty() || hay.len() < needle.len() {
         return out;
     }
     let mut i = 0;
     while i + needle.len() <= hay.len() {
-        if hay[i..i + needle.len()] == *needle {
+        if hay[i..i + needle.len()]
+            .iter()
+            .zip(needle)
+            .all(|(h, n)| same(*h, *n))
+        {
             out.push(i);
             i += needle.len();
         } else {
@@ -214,6 +225,92 @@ fn to_page_rect(page: &NotebookPage, text: &PdfPageText, rect: [f32; 4]) -> Opti
     Some([rect[0] * sx, rect[1] * sy, rect[2] * sx, rect[3] * sy])
 }
 
+/// The plain letter a model without accents would read for `c`.
+fn plain_letter(c: char) -> Option<char> {
+    Some(match c {
+        'ä' => 'a',
+        'ö' => 'o',
+        'ü' => 'u',
+        'Ä' => 'A',
+        'Ö' => 'O',
+        'Ü' => 'U',
+        _ => return None,
+    })
+}
+
+/// Whether recognized character `hay` can stand for query character `needle`. The recognition
+/// model has no umlauts or ß: it prints `?` for them and drops the dots of capital umlauts.
+fn ocr_char_matches(hay: char, needle: char) -> bool {
+    hay == needle || (!needle.is_ascii() && (hay == '?' || plain_letter(needle) == Some(hay)))
+}
+
+/// Union of the boxes of the words that the character range `start..end` of the line touches;
+/// the box of the whole line when the words cannot be told apart.
+fn ocr_match_rect(line: &drawcraft_ocr::OcrLine, start: usize, end: usize) -> [f32; 4] {
+    let mut tokens = Vec::new();
+    let mut offset = 0usize;
+    for token in line.text.split(' ') {
+        let len = token.chars().count();
+        if len > 0 {
+            tokens.push((offset, len));
+        }
+        offset += len + 1;
+    }
+    if tokens.len() != line.words.len() {
+        return line.rect;
+    }
+    let mut union: Option<[f32; 4]> = None;
+    for ((at, len), word) in tokens.into_iter().zip(&line.words) {
+        if at < end && at + len > start {
+            let r = word.rect;
+            union = Some(match union {
+                None => r,
+                Some(u) => {
+                    let (x0, y0) = (u[0].min(r[0]), u[1].min(r[1]));
+                    let (x1, y1) = (
+                        (u[0] + u[2]).max(r[0] + r[2]),
+                        (u[1] + u[3]).max(r[1] + r[3]),
+                    );
+                    [x0, y0, x1 - x0, y1 - y0]
+                }
+            });
+        }
+    }
+    union.unwrap_or(line.rect)
+}
+
+fn push_ocr_hits(
+    page_index: usize,
+    page: &NotebookPage,
+    source: OcrSource,
+    text: &drawcraft_ocr::OcrPage,
+    needle: &[char],
+    case_sensitive: bool,
+    hits: &mut Vec<Value>,
+) {
+    for line in &text.lines {
+        let hay = fold_text(&line.text, case_sensitive);
+        for at in find_all_with(&hay, needle, ocr_char_matches) {
+            let rect = ocr_match_rect(line, at, at + needle.len());
+            hits.push(json!({
+                "page": page_index,
+                "source": "ocr",
+                "snippet": snippet(&line.text, at, needle.len()),
+                "rect": to_page_rect_ocr(page, source, text, rect),
+            }));
+        }
+    }
+}
+
+fn to_page_rect_ocr(
+    page: &NotebookPage,
+    source: OcrSource,
+    text: &drawcraft_ocr::OcrPage,
+    rect: [f32; 4],
+) -> Option<[f32; 4]> {
+    crate::ocr::to_page_rect(page, source, text, rect)
+}
+
 fn push_run_hits(
     page_index: usize,
     page: &NotebookPage,
@@ -251,18 +348,20 @@ pub(crate) fn cmd_search_notebook(
     let Some(needle) = fold_query(&p.query, case_sensitive) else {
         return Err(invalid(id, "`query` must contain a non-blank character"));
     };
-    let (mut want_text, mut want_pdf) = (true, true);
+    let (mut want_text, mut want_pdf, mut want_ocr) = (true, true, true);
     if let Some(sources) = &p.sources {
         want_text = false;
         want_pdf = false;
+        want_ocr = false;
         for s in sources {
             match s.as_str() {
                 "text" => want_text = true,
                 "pdf" => want_pdf = true,
+                "ocr" => want_ocr = true,
                 other => {
                     return Err(invalid(
                         id,
-                        format!("unknown source `{other}`; use text or pdf"),
+                        format!("unknown source `{other}`; use text, pdf or ocr"),
                     ));
                 }
             }
@@ -288,6 +387,7 @@ pub(crate) fn cmd_search_notebook(
 
     let mut hits: Vec<Value> = Vec::new();
     let mut unreadable_pdf_pages = 0u32;
+    let mut ocr_pages = 0u32;
     let mut next = from;
     for (offset, page) in pages[from..to].iter().enumerate() {
         let page_index = from + offset;
@@ -316,6 +416,22 @@ pub(crate) fn cmd_search_notebook(
                 None => unreadable_pdf_pages += 1,
             }
         }
+        if want_ocr {
+            for source in sources_of(page) {
+                if let Some(text) = cached_text(session, page, source) {
+                    ocr_pages += 1;
+                    push_ocr_hits(
+                        page_index,
+                        page,
+                        source,
+                        &text,
+                        &needle,
+                        case_sensitive,
+                        &mut hits,
+                    );
+                }
+            }
+        }
         if hits.len() >= limit {
             break;
         }
@@ -330,11 +446,12 @@ pub(crate) fn cmd_search_notebook(
         "page_count": page_count,
         "limit_reached": limit_reached,
         "unreadable_pdf_pages": unreadable_pdf_pages,
+        "ocr_pages_searched": ocr_pages,
     }))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use drawcraft_doc::{Document, EmbeddedPdf, PdfPageBackdrop, TextItem};
 
@@ -425,7 +542,7 @@ mod tests {
             json!({"query": "x", "max_pages": 0}),
             json!({"query": "x", "max_pages": MAX_PAGES_PER_CALL + 1}),
             json!({"query": "x", "limit": 0}),
-            json!({"query": "x", "sources": ["ocr"]}),
+            json!({"query": "x", "sources": ["audio"]}),
             json!({"query": "x", "bogus": 1}),
             json!({}),
             Value::Null,
@@ -446,7 +563,7 @@ mod tests {
     }
 
     /// One-page PDF with `content` (US letter, Helvetica as /F1).
-    fn pdf_with_text(text: &str) -> Vec<u8> {
+    pub(crate) fn pdf_with_text(text: &str) -> Vec<u8> {
         let content = format!("BT /F1 12 Tf 72 700 Td ({text}) Tj ET");
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),

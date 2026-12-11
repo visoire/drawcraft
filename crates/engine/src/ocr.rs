@@ -1,0 +1,644 @@
+//! Text recognition of scanned pages and pictures: the commands `ocr.status` and
+//! `ocr.recognizePage`, and the session cache that `search.notebook` reads.
+//!
+//! Recognized text is derived data. It lives in the session only: it is never written to the
+//! notebook, never synchronised and never changes the notebook hash. Searching never starts a
+//! recognition; the user (or the host) asks for each page explicitly, because one page takes
+//! seconds.
+
+use std::io::Cursor;
+use std::sync::Arc;
+
+use drawcraft_compose::render_pdf_page_rgba;
+use drawcraft_doc::{NotebookPage, PageImage};
+use drawcraft_ocr::{
+    DETECTION_MODEL, MAX_OCR_IMAGE_PIXELS, OcrError, OcrPage, RECOGNITION_MODEL, Recognizer,
+    TARGET_LONG_EDGE,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::commands::{invalid, parse_params};
+use crate::{EngineError, Session};
+
+/// Pages of recognized text kept in the session.
+const CACHE_PAGES: usize = 32;
+
+/// What on a page is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OcrSource {
+    /// The PDF page used as the page background.
+    Backdrop,
+    /// The picture at this index of the page's pictures.
+    Image(usize),
+}
+
+/// Identity of the thing that was read. The bytes are held so that their address cannot be reused
+/// by other data while the entry lives.
+#[derive(Clone, Debug)]
+enum OcrKey {
+    Backdrop { pdf: Arc<Vec<u8>>, page: usize },
+    Image { png: Arc<Vec<u8>> },
+}
+
+impl OcrKey {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Backdrop { pdf: a, page: pa }, Self::Backdrop { pdf: b, page: pb }) => {
+                Arc::ptr_eq(a, b) && pa == pb
+            }
+            (Self::Image { png: a }, Self::Image { png: b }) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct OcrEntry {
+    key: OcrKey,
+    page: Arc<OcrPage>,
+}
+
+/// The recognizer a host installed and the pages read so far.
+#[derive(Clone, Debug, Default)]
+pub struct OcrState {
+    recognizer: Option<Arc<dyn Recognizer>>,
+    entries: Vec<OcrEntry>,
+}
+
+impl OcrState {
+    fn lookup(&mut self, key: &OcrKey) -> Option<Arc<OcrPage>> {
+        let pos = self.entries.iter().position(|e| e.key.same(key))?;
+        let entry = self.entries.remove(pos);
+        let page = Arc::clone(&entry.page);
+        self.entries.push(entry);
+        Some(page)
+    }
+
+    /// Read-only lookup for search: does not change the order of the entries.
+    fn peek(&self, key: &OcrKey) -> Option<&Arc<OcrPage>> {
+        self.entries
+            .iter()
+            .find(|e| e.key.same(key))
+            .map(|e| &e.page)
+    }
+
+    fn insert(&mut self, key: OcrKey, page: Arc<OcrPage>) {
+        self.entries.retain(|e| !e.key.same(&key));
+        if self.entries.len() >= CACHE_PAGES {
+            self.entries.remove(0);
+        }
+        self.entries.push(OcrEntry { key, page });
+    }
+
+    /// Number of pages with recognized text.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether no page has been read.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+impl Session {
+    /// Installs the recognizer that `ocr.recognizePage` uses. Without one the command refuses and
+    /// `ocr.status` reports `available: false`.
+    pub fn set_recognizer(&mut self, recognizer: Option<Arc<dyn Recognizer>>) {
+        self.ocr.recognizer = recognizer;
+    }
+}
+
+/// Key of `source` on `page`, when that thing exists.
+fn key_for(session: &Session, page: &NotebookPage, source: OcrSource) -> Option<OcrKey> {
+    match source {
+        OcrSource::Backdrop => {
+            let backdrop = page.pdf_backdrop?;
+            let pdf = session.doc.pdf_documents.get(backdrop.pdf_index)?;
+            Some(OcrKey::Backdrop {
+                pdf: Arc::clone(&pdf.bytes),
+                page: backdrop.page_index,
+            })
+        }
+        OcrSource::Image(index) => {
+            let image = page.images.get(index)?;
+            Some(OcrKey::Image {
+                png: Arc::clone(&image.png_bytes),
+            })
+        }
+    }
+}
+
+/// Recognized text of `source` on `page`, if it was read before. Never starts a recognition.
+pub(crate) fn cached_text(
+    session: &Session,
+    page: &NotebookPage,
+    source: OcrSource,
+) -> Option<Arc<OcrPage>> {
+    let key = key_for(session, page, source)?;
+    session.ocr.peek(&key).cloned()
+}
+
+/// Maps a rectangle in pixels of the recognized image to page points. `None` for rotated
+/// backgrounds and rotated pictures, where a plain rectangle would be wrong.
+pub(crate) fn to_page_rect(
+    page: &NotebookPage,
+    source: OcrSource,
+    text: &OcrPage,
+    rect: [f32; 4],
+) -> Option<[f32; 4]> {
+    if text.width == 0 || text.height == 0 {
+        return None;
+    }
+    match source {
+        OcrSource::Backdrop => {
+            if !page.backdrop_rotation.is_multiple_of(4) {
+                return None;
+            }
+            let sx = page.width as f32 / text.width as f32;
+            let sy = page.height as f32 / text.height as f32;
+            Some([rect[0] * sx, rect[1] * sy, rect[2] * sx, rect[3] * sy])
+        }
+        OcrSource::Image(index) => {
+            let image = page.images.get(index)?;
+            if image.angle_degrees.rem_euclid(360.0) != 0.0 {
+                return None;
+            }
+            let sx = image.width as f32 / text.width as f32;
+            let sy = image.height as f32 / text.height as f32;
+            Some([
+                image.x as f32 + rect[0] * sx,
+                image.y as f32 + rect[1] * sy,
+                rect[2] * sx,
+                rect[3] * sy,
+            ])
+        }
+    }
+}
+
+/// Every source on `page` that can be read: the PDF background, then each picture.
+pub(crate) fn sources_of(page: &NotebookPage) -> Vec<OcrSource> {
+    let mut out = Vec::new();
+    if page.pdf_backdrop.is_some() {
+        out.push(OcrSource::Backdrop);
+    }
+    out.extend((0..page.images.len()).map(OcrSource::Image));
+    out
+}
+
+fn ocr_error(id: &str, err: &OcrError) -> EngineError {
+    invalid(id, err.to_string())
+}
+
+/// RGBA pixels of a picture, after checking its real size against the limit.
+fn decode_picture(id: &str, image: &PageImage) -> Result<(Vec<u8>, u32, u32), EngineError> {
+    let reader = image::ImageReader::new(Cursor::new(image.png_bytes.as_slice()))
+        .with_guessed_format()
+        .map_err(|_| invalid(id, "the picture cannot be read"))?;
+    let (w, h) = reader
+        .into_dimensions()
+        .map_err(|_| invalid(id, "the picture cannot be read"))?;
+    let pixels = u64::from(w) * u64::from(h);
+    if pixels > MAX_OCR_IMAGE_PIXELS {
+        return Err(ocr_error(id, &OcrError::ImageTooLarge { pixels }));
+    }
+    let decoded = image::load_from_memory(&image.png_bytes)
+        .map_err(|_| invalid(id, "the picture cannot be read"))?
+        .to_rgba8();
+    let (w, h) = decoded.dimensions();
+    Ok((decoded.into_raw(), w, h))
+}
+
+fn read_source(
+    id: &str,
+    session: &Session,
+    page: &NotebookPage,
+    source: OcrSource,
+) -> Result<(Vec<u8>, u32, u32), EngineError> {
+    match source {
+        OcrSource::Backdrop => {
+            let backdrop = page
+                .pdf_backdrop
+                .ok_or_else(|| invalid(id, "the page has no PDF background"))?;
+            let pdf = session
+                .doc
+                .pdf_documents
+                .get(backdrop.pdf_index)
+                .ok_or_else(|| invalid(id, "the PDF of the page is missing"))?;
+            let rendered = render_pdf_page_rgba(
+                Arc::clone(&pdf.bytes),
+                backdrop.page_index,
+                TARGET_LONG_EDGE,
+                TARGET_LONG_EDGE,
+            )
+            .map_err(|err| invalid(id, format!("the PDF page cannot be drawn: {err}")))?;
+            Ok((rendered.rgba, rendered.width, rendered.height))
+        }
+        OcrSource::Image(index) => {
+            let image = page
+                .images
+                .get(index)
+                .ok_or_else(|| invalid(id, "the page has no such picture"))?;
+            decode_picture(id, image)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecognizeParams {
+    page: u32,
+    /// `backdrop` or `image`; the PDF background when the page has one, else the first picture.
+    source: Option<String>,
+    image_index: Option<u32>,
+    /// Read again even when the page was read before.
+    force: Option<bool>,
+}
+
+fn parse_source(
+    id: &str,
+    page: &NotebookPage,
+    p: &RecognizeParams,
+) -> Result<OcrSource, EngineError> {
+    match p.source.as_deref() {
+        Some("backdrop") => Ok(OcrSource::Backdrop),
+        Some("image") => Ok(OcrSource::Image(p.image_index.unwrap_or(0) as usize)),
+        Some(other) => Err(invalid(
+            id,
+            format!("unknown source `{other}`; use backdrop or image"),
+        )),
+        None => sources_of(page)
+            .into_iter()
+            .next()
+            .ok_or_else(|| invalid(id, "the page has no PDF background and no picture")),
+    }
+}
+
+pub(crate) fn cmd_ocr_status(session: &Session) -> Result<Value, EngineError> {
+    let model = |m: &drawcraft_ocr::ModelFile| json!({"name": m.name, "bytes": m.bytes, "sha256": m.sha256});
+    Ok(json!({
+        "available": session.ocr.recognizer.is_some(),
+        "cached_pages": session.ocr.len(),
+        "models": [model(&DETECTION_MODEL), model(&RECOGNITION_MODEL)],
+        "max_image_pixels": MAX_OCR_IMAGE_PIXELS,
+    }))
+}
+
+pub(crate) fn cmd_ocr_recognize_page(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: RecognizeParams = parse_params(id, params)?;
+    let pages = session.doc.resolved_pages();
+    let page_index = p.page as usize;
+    let page = pages
+        .get(page_index)
+        .ok_or_else(|| invalid(id, format!("page {page_index} does not exist")))?;
+    let source = parse_source(id, page, &p)?;
+    let key = key_for(session, page, source)
+        .ok_or_else(|| invalid(id, "the page has nothing of that kind to read"))?;
+    let force = p.force.unwrap_or(false);
+    if !force && let Some(found) = session.ocr.lookup(&key) {
+        return Ok(summary(page_index, source, &found, true));
+    }
+    let recognizer = session
+        .ocr
+        .recognizer
+        .clone()
+        .ok_or_else(|| invalid(id, "text recognition is not available on this device"))?;
+    let (rgba, w, h) = read_source(id, session, page, source)?;
+    let text = recognizer
+        .recognize(&rgba, w, h)
+        .map_err(|err| ocr_error(id, &err))?;
+    let text = Arc::new(text);
+    let out = summary(page_index, source, &text, false);
+    session.ocr.insert(key, text);
+    Ok(out)
+}
+
+fn summary(page: usize, source: OcrSource, text: &OcrPage, cached: bool) -> Value {
+    let (name, image_index) = match source {
+        OcrSource::Backdrop => ("backdrop", Value::Null),
+        OcrSource::Image(i) => ("image", json!(i)),
+    };
+    json!({
+        "page": page,
+        "source": name,
+        "image_index": image_index,
+        "lines": text.lines.len(),
+        "words": text.lines.iter().map(|l| l.words.len()).sum::<usize>(),
+        "truncated": text.truncated,
+        "cached": cached,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use drawcraft_doc::{Document, EmbeddedPdf, PdfPageBackdrop};
+    use drawcraft_ocr::{OcrLine, OcrWord};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Returns a fixed text and counts how often it was asked.
+    #[derive(Debug)]
+    struct Fake {
+        calls: AtomicUsize,
+        fail: bool,
+    }
+
+    impl Recognizer for Fake {
+        fn recognize(&self, rgba: &[u8], width: u32, height: u32) -> Result<OcrPage, OcrError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.fail {
+                return Err(OcrError::Recognition("model runtime failed".into()));
+            }
+            assert_eq!(rgba.len(), (width * height * 4) as usize);
+            let word = |text: &str, x: f32| OcrWord {
+                text: text.to_string(),
+                rect: [x, 10.0, 40.0, 12.0],
+            };
+            Ok(OcrPage::from_lines(
+                width,
+                height,
+                vec![OcrLine {
+                    text: "Gr??e Zelle".to_string(),
+                    rect: [0.0, 10.0, 90.0, 12.0],
+                    words: vec![word("Gr??e", 0.0), word("Zelle", 50.0)],
+                }],
+            ))
+        }
+    }
+
+    fn fake(fail: bool) -> Arc<Fake> {
+        Arc::new(Fake {
+            calls: AtomicUsize::new(0),
+            fail,
+        })
+    }
+
+    fn png(w: u32, h: u32) -> Arc<Vec<u8>> {
+        let rgba = vec![255u8; (w * h * 4) as usize];
+        Arc::new(drawcraft_raster::png_encode(w, h, &rgba).unwrap())
+    }
+
+    fn picture(w: u32, h: u32) -> PageImage {
+        PageImage {
+            x: 100.0,
+            y: 200.0,
+            width: 300.0,
+            height: 150.0,
+            pixel_width: w,
+            pixel_height: h,
+            png_bytes: png(w, h),
+            ..PageImage::default()
+        }
+    }
+
+    fn session_with_images(images: Vec<PageImage>) -> Session {
+        let mut doc = Document {
+            images: images.into_iter().map(Arc::new).collect(),
+            ..Document::default()
+        };
+        doc.sync_active_to_pages();
+        Session::new(doc)
+    }
+
+    fn session_with_picture() -> Session {
+        session_with_images(vec![picture(60, 30)])
+    }
+
+    fn run(session: &mut Session, params: Value) -> Result<Value, EngineError> {
+        session.execute("ocr.recognizePage", &params)
+    }
+
+    #[test]
+    fn status_says_whether_a_recognizer_is_installed() {
+        let mut s = session_with_picture();
+        let v = s.execute("ocr.status", &json!({})).unwrap();
+        assert_eq!(v["available"], false);
+        assert_eq!(v["models"][0]["name"], "text-detection.onnx");
+        s.set_recognizer(Some(fake(false)));
+        let v = s.execute("ocr.status", &json!({})).unwrap();
+        assert_eq!(v["available"], true);
+        assert_eq!(v["cached_pages"], 0);
+    }
+
+    #[test]
+    fn recognizing_without_a_recognizer_is_refused_with_a_clear_message() {
+        let mut s = session_with_picture();
+        let err = run(&mut s, json!({"page": 0})).unwrap_err().to_string();
+        assert!(err.contains("not available on this device"), "{err}");
+    }
+
+    #[test]
+    fn a_picture_is_read_once_and_then_served_from_the_cache() {
+        let mut s = session_with_picture();
+        let rec = fake(false);
+        s.set_recognizer(Some(rec.clone()));
+        let first = run(&mut s, json!({"page": 0, "source": "image"})).unwrap();
+        assert_eq!(first["cached"], false);
+        assert_eq!(first["lines"], 1);
+        assert_eq!(first["words"], 2);
+        let again = run(&mut s, json!({"page": 0})).unwrap();
+        assert_eq!(again["cached"], true);
+        assert_eq!(rec.calls.load(Ordering::SeqCst), 1);
+        let forced = run(&mut s, json!({"page": 0, "force": true})).unwrap();
+        assert_eq!(forced["cached"], false);
+        assert_eq!(rec.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            s.execute("ocr.status", &json!({})).unwrap()["cached_pages"],
+            1
+        );
+    }
+
+    #[test]
+    fn recognizing_changes_nothing_in_the_notebook() {
+        let mut s = session_with_picture();
+        s.set_recognizer(Some(fake(false)));
+        let before = Arc::clone(&s.doc);
+        let revision = s.revision;
+        run(&mut s, json!({"page": 0})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.doc));
+        assert_eq!(*before, *s.doc);
+        assert_eq!(revision, s.revision);
+    }
+
+    #[test]
+    fn a_failing_recognizer_gives_an_error_and_caches_nothing() {
+        let mut s = session_with_picture();
+        s.set_recognizer(Some(fake(true)));
+        let err = run(&mut s, json!({"page": 0})).unwrap_err().to_string();
+        assert!(err.contains("text recognition failed"), "{err}");
+        assert!(s.ocr.is_empty());
+    }
+
+    #[test]
+    fn bad_parameters_are_refused() {
+        let mut s = session_with_picture();
+        s.set_recognizer(Some(fake(false)));
+        for params in [
+            json!({"page": 5}),
+            json!({"page": 0, "source": "scan"}),
+            json!({"page": 0, "source": "image", "image_index": 3}),
+            json!({"page": 0, "source": "backdrop"}),
+            json!({"page": 0, "extra": true}),
+        ] {
+            assert!(run(&mut s, params.clone()).is_err(), "{params}");
+        }
+    }
+
+    #[test]
+    fn a_page_with_nothing_to_read_is_refused() {
+        let mut s = Session::default();
+        s.set_recognizer(Some(fake(false)));
+        let err = run(&mut s, json!({"page": 0})).unwrap_err().to_string();
+        assert!(err.contains("no PDF background and no picture"), "{err}");
+    }
+
+    #[test]
+    fn an_unreadable_picture_is_an_error_not_a_panic() {
+        let mut s = session_with_images(vec![PageImage {
+            png_bytes: Arc::new(b"not an image".to_vec()),
+            ..PageImage::default()
+        }]);
+        s.set_recognizer(Some(fake(false)));
+        let err = run(&mut s, json!({"page": 0})).unwrap_err().to_string();
+        assert!(err.contains("cannot be read"), "{err}");
+    }
+
+    #[test]
+    fn the_cache_keeps_only_the_most_recent_pages() {
+        let mut state = OcrState::default();
+        let page = Arc::new(OcrPage::from_lines(1, 1, Vec::new()));
+        let keys: Vec<OcrKey> = (0..CACHE_PAGES + 3)
+            .map(|_| OcrKey::Image { png: png(2, 2) })
+            .collect();
+        for key in &keys {
+            state.insert(key.clone(), Arc::clone(&page));
+        }
+        assert_eq!(state.len(), CACHE_PAGES);
+        assert!(state.peek(&keys[0]).is_none());
+        assert!(state.peek(&keys[keys.len() - 1]).is_some());
+    }
+
+    #[test]
+    fn picture_text_is_placed_inside_the_picture_box() {
+        let s = session_with_picture();
+        let pages = s.doc.resolved_pages();
+        let page = &pages[0];
+        let text = OcrPage::from_lines(60, 30, Vec::new());
+        // A rectangle covering the whole recognized image maps to the picture's box.
+        let rect = to_page_rect(page, OcrSource::Image(0), &text, [0.0, 0.0, 60.0, 30.0]).unwrap();
+        assert_eq!(rect, [100.0, 200.0, 300.0, 150.0]);
+        let half =
+            to_page_rect(page, OcrSource::Image(0), &text, [30.0, 15.0, 30.0, 15.0]).unwrap();
+        assert_eq!(half, [250.0, 275.0, 150.0, 75.0]);
+    }
+
+    #[test]
+    fn a_rotated_picture_has_no_rectangle() {
+        let mut image = picture(60, 30);
+        image.angle_degrees = 30.0;
+        let s = session_with_images(vec![image]);
+        let pages = s.doc.resolved_pages();
+        let text = OcrPage::from_lines(60, 30, Vec::new());
+        assert!(
+            to_page_rect(&pages[0], OcrSource::Image(0), &text, [0.0, 0.0, 6.0, 3.0]).is_none()
+        );
+    }
+
+    fn search(session: &mut Session, params: Value) -> Value {
+        session.execute("search.notebook", &params).unwrap()
+    }
+
+    fn read_picture(s: &mut Session) {
+        s.set_recognizer(Some(fake(false)));
+        run(s, json!({"page": 0})).unwrap();
+    }
+
+    #[test]
+    fn search_finds_recognized_text_with_a_rectangle_on_the_page() {
+        let mut s = session_with_picture();
+        read_picture(&mut s);
+        let r = search(&mut s, json!({"query": "zelle"}));
+        let hits = r["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 1, "{r}");
+        assert_eq!(hits[0]["source"], "ocr");
+        assert_eq!(hits[0]["page"], 0);
+        // Word 2 sits at x 50..90, y 10..22 of a 60 x 30 image drawn in a 300 x 150 box at (100, 200).
+        assert_eq!(hits[0]["rect"], json!([350.0, 250.0, 200.0, 60.0]));
+        assert_eq!(r["ocr_pages_searched"], 1);
+    }
+
+    #[test]
+    fn search_matches_umlauts_against_the_question_marks_of_the_model() {
+        let mut s = session_with_picture();
+        read_picture(&mut s);
+        let r = search(&mut s, json!({"query": "Größe"}));
+        let hits = r["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 1, "{r}");
+        assert_eq!(hits[0]["rect"], json!([100.0, 250.0, 200.0, 60.0]));
+        // An ASCII query does not match a question mark: "grose" is a different word.
+        assert!(
+            search(&mut s, json!({"query": "grose"}))["hits"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        // A literal question mark in the query still matches itself.
+        assert_eq!(
+            search(&mut s, json!({"query": "gr??e"}))["hits"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn search_never_starts_a_recognition() {
+        let mut s = session_with_picture();
+        let rec = fake(false);
+        s.set_recognizer(Some(rec.clone()));
+        let r = search(&mut s, json!({"query": "zelle"}));
+        assert!(r["hits"].as_array().unwrap().is_empty());
+        assert_eq!(r["ocr_pages_searched"], 0);
+        assert_eq!(rec.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_ocr_source_can_be_switched_off_or_asked_for_alone() {
+        let mut s = session_with_picture();
+        read_picture(&mut s);
+        let off = search(
+            &mut s,
+            json!({"query": "zelle", "sources": ["text", "pdf"]}),
+        );
+        assert!(off["hits"].as_array().unwrap().is_empty());
+        let only = search(&mut s, json!({"query": "zelle", "sources": ["ocr"]}));
+        assert_eq!(only["hits"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_pdf_background_is_rendered_and_read() {
+        let mut doc = Document::default();
+        doc.pdf_documents.push(EmbeddedPdf {
+            name: "t.pdf".to_string(),
+            bytes: Arc::new(crate::search::tests::pdf_with_text("Hello")),
+        });
+        doc.pdf_backdrop = Some(PdfPageBackdrop {
+            pdf_index: 0,
+            page_index: 0,
+        });
+        doc.sync_active_to_pages();
+        let mut s = Session::new(doc);
+        s.set_recognizer(Some(fake(false)));
+        let v = run(&mut s, json!({"page": 0})).unwrap();
+        assert_eq!(v["source"], "backdrop");
+        assert_eq!(v["lines"], 1);
+    }
+}

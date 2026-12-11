@@ -12,6 +12,7 @@
 
 pub mod commands;
 pub mod library;
+pub mod ocr;
 pub mod search;
 pub mod stickers;
 pub mod study;
@@ -167,6 +168,7 @@ pub struct Session {
     pub(crate) library: library::LibraryState,
     pub(crate) sync: sync_state::SessionSyncState,
     pub(crate) search: search::SearchCache,
+    pub(crate) ocr: ocr::OcrState,
 }
 
 impl Default for Session {
@@ -213,6 +215,7 @@ impl Session {
             },
             sync: sync_state::SessionSyncState::default(),
             search: search::SearchCache::default(),
+            ocr: ocr::OcrState::default(),
         };
         session.apply_pen_size_preferences();
         session

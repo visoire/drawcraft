@@ -13,6 +13,7 @@ drawcraft-doc.workspace = true
 drawcraft-ops.workspace = true
 drawcraft-paint.workspace = true
 drawcraft-compose.workspace = true
+drawcraft-ocr.workspace = true
 drawcraft-format.workspace = true
 drawcraft-sync-protocol.workspace = true
 drawcraft-sync.workspace = true

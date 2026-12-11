@@ -17,6 +17,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("drawcraft-sync-protocol", 2),
     ("drawcraft-format", 3),
     ("drawcraft-compose", 3),
+    ("drawcraft-ocr", 3),
     ("drawcraft-storage", 4),
     ("drawcraft-sync", 4),
     ("drawcraft-engine", 5),
