@@ -33,6 +33,8 @@ pub enum ImportError {
     NotAnArchive,
     #[error("the archive is too large to import in this browser ({0} MB max)")]
     TooLarge(usize),
+    #[error("the archive holds too many files to import ({0} max)")]
+    TooManyFiles(usize),
     #[error("nothing importable was found in this file")]
     Empty,
 }
@@ -65,6 +67,83 @@ pub struct ImportedNotebook {
     pub thumbnail: Option<Vec<u8>>,
 }
 
+/// Audio container formats that [`sniff_audio`] recognises.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioKind {
+    /// MPEG-4 audio (`.m4a`). Video files share the container, so this means "an MP4-family file
+    /// whose brand is used for audio", not a promise that there is no picture track.
+    M4a,
+    /// MPEG audio layer III, with or without an ID3 tag.
+    Mp3,
+    /// RIFF/WAVE.
+    Wav,
+    /// Raw AAC in ADTS frames.
+    Aac,
+    /// Core Audio Format.
+    Caf,
+}
+
+impl AudioKind {
+    /// File extension without the dot.
+    #[must_use]
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::M4a => "m4a",
+            Self::Mp3 => "mp3",
+            Self::Wav => "wav",
+            Self::Aac => "aac",
+            Self::Caf => "caf",
+        }
+    }
+
+    /// Media type for a browser audio element.
+    #[must_use]
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::M4a => "audio/mp4",
+            Self::Mp3 => "audio/mpeg",
+            Self::Wav => "audio/wav",
+            Self::Aac => "audio/aac",
+            Self::Caf => "audio/x-caf",
+        }
+    }
+}
+
+/// Recognises an audio file by its first bytes. Looks at no more than the first 12 bytes, never
+/// fails, and does not decode anything. Not used by any importer yet.
+#[must_use]
+pub fn sniff_audio(bytes: &[u8]) -> Option<AudioKind> {
+    if bytes.starts_with(b"caff") {
+        return Some(AudioKind::Caf);
+    }
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
+        return Some(AudioKind::Wav);
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        let audio = [b"M4A ", b"M4B ", b"M4P ", b"mp42", b"isom", b"iso2"];
+        return audio
+            .iter()
+            .any(|b| brand == b.as_slice())
+            .then_some(AudioKind::M4a);
+    }
+    if bytes.starts_with(b"ID3") {
+        return Some(AudioKind::Mp3);
+    }
+    // Frame sync: 11 set bits. The layer bits tell raw AAC (00) from MP3 (01); the other layers
+    // and the reserved value are not accepted.
+    if let [0xFF, second, ..] = bytes
+        && second & 0xE0 == 0xE0
+    {
+        return match (second >> 1) & 0b11 {
+            0b01 => Some(AudioKind::Mp3),
+            0b00 if second & 0xF6 == 0xF0 => Some(AudioKind::Aac),
+            _ => None,
+        };
+    }
+    None
+}
+
 /// A block of a Word document in reading order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocxBlock {
@@ -76,7 +155,28 @@ pub enum DocxBlock {
     Image(Vec<u8>),
 }
 
+/// Size limits of one import. Tests use small values; real imports use [`LIMITS`].
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    entries: usize,
+    entry_bytes: u64,
+    total_unpacked: u64,
+}
+
+const LIMITS: Limits = Limits {
+    entries: MAX_ENTRIES,
+    entry_bytes: MAX_ENTRY_BYTES,
+    total_unpacked: MAX_TOTAL_UNPACKED,
+};
+
 fn open(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>, ImportError> {
+    open_limited(bytes, LIMITS.entries)
+}
+
+fn open_limited(
+    bytes: &[u8],
+    max_entries: usize,
+) -> Result<ZipArchive<Cursor<&[u8]>>, ImportError> {
     if bytes.len() > MAX_ARCHIVE_BYTES {
         return Err(ImportError::TooLarge(MAX_ARCHIVE_BYTES / (1024 * 1024)));
     }
@@ -84,8 +184,8 @@ fn open(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>, ImportError> {
         return Err(ImportError::NotAnArchive);
     }
     let archive = ZipArchive::new(Cursor::new(bytes)).map_err(|_| ImportError::NotAnArchive)?;
-    if archive.len() > MAX_ENTRIES {
-        return Err(ImportError::TooLarge(MAX_ARCHIVE_BYTES / (1024 * 1024)));
+    if archive.len() > max_entries {
+        return Err(ImportError::TooManyFiles(max_entries));
     }
     Ok(archive)
 }
@@ -200,6 +300,7 @@ fn collect_notebook<R: std::io::Read + std::io::Seek>(
     name: String,
     folder_path: String,
     budget: &mut u64,
+    limits: &Limits,
 ) -> Option<ImportedNotebook> {
     let mut nb = ImportedNotebook {
         name,
@@ -224,10 +325,12 @@ fn collect_notebook<R: std::io::Read + std::io::Seek>(
         if !is_attachment && !is_thumb {
             continue;
         }
-        if file.size() > MAX_ENTRY_BYTES || file.size() > *budget {
+        // The size in the archive is only a claim: read at most what is left of the budget, so an
+        // entry that lies about its size cannot unpack more than the total allows.
+        if file.size() > limits.entry_bytes || file.size() > *budget {
             continue;
         }
-        let Some(data) = read_limited(file, MAX_ENTRY_BYTES) else {
+        let Some(data) = read_limited(file, limits.entry_bytes.min(*budget)) else {
             continue;
         };
         *budget = budget.saturating_sub(data.len() as u64);
@@ -254,27 +357,45 @@ pub fn read_notebook_archive(
     bytes: &[u8],
     fallback_name: &str,
 ) -> Result<Vec<ImportedNotebook>, ImportError> {
-    let mut archive = open(bytes)?;
-    let mut budget = MAX_TOTAL_UNPACKED;
+    read_notebook_archive_with(bytes, fallback_name, &LIMITS)
+}
+
+fn read_notebook_archive_with(
+    bytes: &[u8],
+    fallback_name: &str,
+    limits: &Limits,
+) -> Result<Vec<ImportedNotebook>, ImportError> {
+    let mut archive = open_limited(bytes, limits.entries)?;
+    // Unpacking the notebooks of a backup and unpacking what is inside each notebook are
+    // separate budgets: a backup is a ZIP of ZIPs, and each layer is capped on its own.
+    let mut budget = limits.total_unpacked;
+    let mut outer_budget = limits.total_unpacked;
     let mut found = Vec::new();
 
     let names = entry_names(&archive);
-    let nested: Vec<&String> = names
+    let mut nested: Vec<&String> = Vec::new();
+    for name in names
         .iter()
         .filter(|n| n.to_ascii_lowercase().ends_with(".goodnotes"))
-        .collect();
+    {
+        // A name that appears twice is one notebook, not two.
+        if !nested.contains(&name) {
+            nested.push(name);
+        }
+    }
 
     if !nested.is_empty() {
         for entry_name in nested.into_iter().take(MAX_NOTEBOOKS) {
             let Ok(file) = archive.by_name(entry_name) else {
                 continue;
             };
-            if file.size() > MAX_ENTRY_BYTES || file.size() > budget {
+            if file.size() > limits.entry_bytes || file.size() > outer_budget {
                 continue;
             }
-            let Some(inner_bytes) = read_limited(file, MAX_ENTRY_BYTES) else {
+            let Some(inner_bytes) = read_limited(file, limits.entry_bytes.min(outer_budget)) else {
                 continue;
             };
+            outer_budget = outer_budget.saturating_sub(inner_bytes.len() as u64);
             let Ok(mut inner) = open(&inner_bytes) else {
                 continue;
             };
@@ -285,6 +406,7 @@ pub fn read_notebook_archive(
                 file_stem(leaf),
                 clean_folder(folder),
                 &mut budget,
+                limits,
             ) {
                 found.push(nb);
             }
@@ -306,7 +428,8 @@ pub fn read_notebook_archive(
         }
         if roots.is_empty() {
             let title = file_stem(fallback_name);
-            if let Some(nb) = collect_notebook(&mut archive, "", title, String::new(), &mut budget)
+            if let Some(nb) =
+                collect_notebook(&mut archive, "", title, String::new(), &mut budget, limits)
             {
                 found.push(nb);
             }
@@ -320,6 +443,7 @@ pub fn read_notebook_archive(
                 clean_segment(leaf),
                 clean_folder(folder),
                 &mut budget,
+                limits,
             ) {
                 found.push(nb);
             }
@@ -588,6 +712,216 @@ mod tests {
         assert_eq!(sniff_archive(b"PK\x03\x04truncated"), ArchiveKind::Other);
     }
 
+    fn limits(entries: usize, entry_bytes: u64, total_unpacked: u64) -> Limits {
+        Limits {
+            entries,
+            entry_bytes,
+            total_unpacked,
+        }
+    }
+
+    fn stored_zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut out);
+            let options =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            for (name, data) in entries {
+                w.start_file(*name, options).unwrap();
+                w.write_all(data).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        out.into_inner()
+    }
+
+    #[test]
+    fn an_empty_archive_and_one_with_only_folders_hold_nothing() {
+        let empty = zip_of(&[]);
+        assert!(matches!(
+            read_notebook_archive(&empty, "x.zip"),
+            Err(ImportError::Empty)
+        ));
+        let mut out = Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut out);
+            w.add_directory("Math/", SimpleFileOptions::default())
+                .unwrap();
+            w.add_directory("Math/Algebra/attachments/", SimpleFileOptions::default())
+                .unwrap();
+            w.finish().unwrap();
+        }
+        assert!(matches!(
+            read_notebook_archive(&out.into_inner(), "x.zip"),
+            Err(ImportError::Empty)
+        ));
+    }
+
+    #[test]
+    fn names_with_dots_absolute_paths_and_deep_folders_stay_inside_the_library() {
+        let inner = sample_notebook_with_pdf();
+        let deep = "a/b/c/d/e/f/g/h/i/j/k/l/Deep.goodnotes";
+        let backup = zip_of(&[
+            ("/abs/olute/Root.goodnotes", &inner),
+            ("C:\\Users\\x\\Win.goodnotes", &inner),
+            (deep, &inner),
+            ("../../../Up.goodnotes", &inner),
+        ]);
+        let books = read_notebook_archive(&backup, "b.zip").unwrap();
+        assert_eq!(books.len(), 4);
+        for nb in &books {
+            assert!(!nb.folder_path.starts_with('/'), "{}", nb.folder_path);
+            assert!(!nb.folder_path.contains(".."), "{}", nb.folder_path);
+            assert!(!nb.folder_path.contains('\\'), "{}", nb.folder_path);
+            assert!(!nb.folder_path.contains(':'), "{}", nb.folder_path);
+            assert!(nb.folder_path.split('/').count() <= MAX_FOLDER_DEPTH);
+            assert!(!nb.name.is_empty());
+        }
+        let deep_nb = books.iter().find(|b| b.name == "Deep").unwrap();
+        assert_eq!(deep_nb.folder_path.split('/').count(), MAX_FOLDER_DEPTH);
+    }
+
+    #[test]
+    fn the_same_notebook_name_twice_is_imported_once() {
+        let inner = sample_notebook_with_pdf();
+        let mut backup =
+            stored_zip_of(&[("Twice1.goodnotes", &inner), ("Twice2.goodnotes", &inner)]);
+        // The writer refuses a repeated name, so rename the second entry in both headers.
+        let mut start = 0;
+        while let Some(at) = backup[start..].windows(6).position(|w| w == b"Twice2") {
+            let abs = start + at;
+            backup[abs..abs + 6].copy_from_slice(b"Twice1");
+            start = abs + 6;
+        }
+        let books = read_notebook_archive(&backup, "b.zip").unwrap();
+        assert_eq!(books.len(), 1);
+    }
+
+    #[test]
+    fn too_many_entries_are_refused_with_a_message_about_files() {
+        let backup = zip_of(&[
+            ("a.txt", b"1"),
+            ("b.txt", b"2"),
+            ("c.txt", b"3"),
+            ("d.txt", b"4"),
+        ]);
+        let err = read_notebook_archive_with(&backup, "x.zip", &limits(3, 1024, 1024)).unwrap_err();
+        assert!(matches!(err, ImportError::TooManyFiles(3)));
+        let text = err.to_string();
+        assert!(text.contains("too many files"), "{text}");
+        assert!(!text.contains("browser"), "{text}");
+        // Exactly the limit is fine (the archive then simply holds nothing importable).
+        assert!(matches!(
+            read_notebook_archive_with(&backup, "x.zip", &limits(4, 1024, 1024)),
+            Err(ImportError::Empty)
+        ));
+    }
+
+    #[test]
+    fn an_entry_one_byte_over_the_limit_is_skipped_and_one_at_the_limit_is_kept() {
+        let mut big_pdf = PDF.to_vec();
+        big_pdf.resize(100, b'x');
+        let at_limit = zip_of(&[("attachments/A", &big_pdf)]);
+        let books =
+            read_notebook_archive_with(&at_limit, "n.goodnotes", &limits(10, 100, 10_000)).unwrap();
+        assert_eq!(books[0].pdf.as_deref(), Some(big_pdf.as_slice()));
+
+        big_pdf.push(b'x');
+        let over = zip_of(&[("attachments/A", &big_pdf)]);
+        assert!(matches!(
+            read_notebook_archive_with(&over, "n.goodnotes", &limits(10, 100, 10_000)),
+            Err(ImportError::Empty)
+        ));
+    }
+
+    #[test]
+    fn the_total_unpacked_budget_stops_a_pile_of_entries() {
+        let mut pdf = PDF.to_vec();
+        pdf.resize(60, b'x');
+        let a = zip_of(&[
+            ("attachments/A", &pdf),
+            ("attachments/B", &pdf),
+            ("attachments/C", &pdf),
+        ]);
+        // Room for two of the three entries: the pdf kept is the largest read, and no more than
+        // the budget is ever read.
+        let books = read_notebook_archive_with(&a, "n.goodnotes", &limits(10, 100, 130)).unwrap();
+        assert_eq!(books[0].pdf.as_ref().map(Vec::len), Some(60));
+    }
+
+    #[test]
+    fn an_entry_that_lies_about_its_size_cannot_exceed_the_budget() {
+        // 200 real bytes, stored without compression, but the sizes in both headers say 10.
+        let mut payload = PDF.to_vec();
+        payload.resize(200, b'x');
+        let mut zip = stored_zip_of(&[("attachments/A", &payload)]);
+        let patch = |zip: &mut Vec<u8>, signature: &[u8], offset: usize| {
+            let at = zip.windows(4).position(|w| w == signature).unwrap();
+            zip[at + offset..at + offset + 4].copy_from_slice(&10u32.to_le_bytes());
+        };
+        patch(&mut zip, b"PK\x03\x04", 22); // local header: uncompressed size
+        patch(&mut zip, b"PK\x01\x02", 24); // central directory: uncompressed size
+        let result = read_notebook_archive_with(&zip, "n.goodnotes", &limits(10, 100, 100));
+        // Either the reader refuses the damaged entry or it reads no more than the limit.
+        match result {
+            Err(ImportError::Empty) => {}
+            Ok(books) => {
+                let read = books[0].pdf.as_ref().map_or(0, Vec::len);
+                assert!(read <= 100, "read {read} bytes");
+            }
+            Err(other) => panic!("unexpected error: {other}"),
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_does_not_break_the_import() {
+        let inner = sample_notebook_with_pdf();
+        let mut zip = stored_zip_of(&[("ZZZZ/Name.goodnotes", &inner), ("Fine.goodnotes", &inner)]);
+        // Overwrite the first four name bytes with an invalid UTF-8 sequence in both headers.
+        let mut start = 0;
+        while let Some(at) = zip[start..].windows(4).position(|w| w == b"ZZZZ") {
+            let abs = start + at;
+            zip[abs..abs + 4].copy_from_slice(&[0xFF, 0xFE, 0xC0, 0xAF]);
+            start = abs + 4;
+        }
+        let books = read_notebook_archive(&zip, "b.zip").unwrap();
+        assert!(books.iter().any(|b| b.name == "Fine"));
+    }
+
+    #[test]
+    fn audio_files_are_recognised_by_their_first_bytes() {
+        let m4a = [&[0, 0, 0, 0x20][..], b"ftypM4A ", &[0; 4]].concat();
+        assert_eq!(sniff_audio(&m4a), Some(AudioKind::M4a));
+        let mp4_iso = [&[0, 0, 0, 0x18][..], b"ftypisom", &[0; 4]].concat();
+        assert_eq!(sniff_audio(&mp4_iso), Some(AudioKind::M4a));
+        let heic = [&[0, 0, 0, 0x18][..], b"ftypheic", &[0; 4]].concat();
+        assert_eq!(sniff_audio(&heic), None);
+        assert_eq!(sniff_audio(b"ID3\x04\x00\x00"), Some(AudioKind::Mp3));
+        assert_eq!(sniff_audio(&[0xFF, 0xFB, 0x90, 0x00]), Some(AudioKind::Mp3));
+        assert_eq!(sniff_audio(&[0xFF, 0xF1, 0x50, 0x80]), Some(AudioKind::Aac));
+        assert_eq!(sniff_audio(&[0xFF, 0xF9, 0x50, 0x80]), Some(AudioKind::Aac));
+        assert_eq!(sniff_audio(&[0xFF, 0xE0, 0, 0]), None);
+        assert_eq!(
+            sniff_audio(b"RIFF\x24\x00\x00\x00WAVEfmt "),
+            Some(AudioKind::Wav)
+        );
+        assert_eq!(sniff_audio(b"RIFF\x24\x00\x00\x00AVI LIST"), None);
+        assert_eq!(sniff_audio(b"caff\x00\x01\x00\x00"), Some(AudioKind::Caf));
+    }
+
+    #[test]
+    fn audio_sniffing_never_fails_on_short_or_random_input() {
+        for len in 0..16 {
+            let zeros = vec![0u8; len];
+            let ones = vec![0xFFu8; len];
+            assert_eq!(sniff_audio(&zeros), None);
+            let _ = sniff_audio(&ones);
+        }
+        assert_eq!(sniff_audio(b"%PDF-1.4"), None);
+        assert_eq!(sniff_audio(&[0x89, b'P', b'N', b'G']), None);
+        assert_eq!(AudioKind::M4a.extension(), "m4a");
+        assert_eq!(AudioKind::Mp3.mime(), "audio/mpeg");
+    }
     #[test]
     fn docx_text_headings_entities_and_images_in_order() {
         let png: Vec<u8> = [&[0x89, b'P', b'N', b'G'][..], &[0u8; 16][..]].concat();
