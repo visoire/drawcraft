@@ -30,6 +30,12 @@ Earlier file formats stay readable: `.scraft` / `.scraftpkg` (magics `SCFT` / `S
 | xnotes-android | `MIT` | Inverting PDF lightness for dark reading | `crates/color/src/theme.rs` |
 | `visoire/goodnotes-converter` | `MIT` | Container layout of `.goodnotes` notebook archives and backups (ZIP with `attachments/<UUID>`, `thumbnail.jpg`; a backup is a ZIP of such files in a folder tree) | `crates/format/src/import.rs` (clean re-implementation; handwriting strokes are not decoded) |
 
+## Model files (data, not in the repository)
+
+| File | Credit | Licence | Details |
+|---|---|---|---|
+| `text-detection.onnx` (2,499,479 bytes), `text-recognition.onnx` (9,713,177 bytes) | Robert Knight, `ocrs` (<https://github.com/robertknight/ocrs>) | `CC-BY-SA-4.0`, unmodified; share-alike covers the weights only | Hashes, use and approval in [`docs/THIRD_PARTY_MODELS.md`](docs/THIRD_PARTY_MODELS.md). Loaded at run time, never linked or embedded. |
+
 ## Fonts
 
 | Path | Font | Author | License |
