@@ -1,6 +1,6 @@
 # DrawCraft
 
-A notebook and handwriting studio written in pure Rust. It runs in the browser as an installable offline web app (WebAssembly), tuned for iPadOS Safari with Apple Pencil and Magic Keyboard, and also on Android tablets and desktop browsers. A native desktop shell and a headless CLI share the same engine.
+A notebook and handwriting studio written in pure Rust. It runs in the browser as an installable offline web app (WebAssembly), tuned for iPadOS Safari with Apple Pencil and Magic Keyboard, and also on Android tablets and desktop browsers. A native desktop shell and a headless CLI share the same engine. An optional self-hosted server syncs notebooks between devices.
 
 License: `MIT OR Apache-2.0`. You may use, copy, modify and redistribute it freely under either license.
 
@@ -30,6 +30,15 @@ cargo run -p drawcraft                    # native desktop shell
 cargo run -p drawcraft-cli -- commands    # list every engine command
 ```
 
+## Self-hosted sync (optional)
+DrawCraft never needs a server. To keep notebooks, folders and preferences in step across your devices, run your own `drawcraft-server`: one binary with an embedded database.
+
+```sh
+cargo run --release -p drawcraft-server -- --data-dir ./drawcraft-data   # listens on 127.0.0.1:8787
+```
+
+Then enter the server address in the app's account dialog. Edits on different pages or elements of a notebook merge; only edits to the same element on two devices keep a conflict copy. With the server's long-poll support, changes from another device arrive about a second later. For TLS, reverse proxies, backups and admin commands see [`docs/self-hosted-sync-server.md`](docs/self-hosted-sync-server.md); the API, protocol and file formats are in [`docs/API.md`](docs/API.md), [`docs/SYNC_PROTOCOL.md`](docs/SYNC_PROTOCOL.md) and [`docs/FILE_FORMAT.md`](docs/FILE_FORMAT.md).
+
 ## Architecture
 Dependencies only flow downward, enforced by `cargo xtask layers`:
 
@@ -41,12 +50,12 @@ Dependencies only flow downward, enforced by `cargo xtask layers`:
 | L3 Format and compositor | `drawcraft-format`, `-compose` |
 | L4 Runtime | `drawcraft-storage`, `-sync` |
 | L5 Engine | `drawcraft-engine` (headless session and command registry; every change is a command) |
-| L6 Shells | `drawcraft-ui` (egui), `apps/drawcraft-web`, `apps/drawcraft`, `apps/drawcraft-cli` |
+| L6 Shells and server | `drawcraft-ui` (egui), `apps/drawcraft-web`, `apps/drawcraft`, `apps/drawcraft-cli`, `apps/drawcraft-server` |
 
 See [`ARCHITECTURE.md`](ARCHITECTURE.md), [`DESIGN.md`](DESIGN.md) and [`ROADMAP.md`](ROADMAP.md).
 
 ## Status
-v1.0.0 is a first stable release of the single-user, offline product. Not included yet: a sync server and accounts UI, collaboration, AI features, audio recording, and decoding of other apps' handwriting strokes. Apple Pencil Pro squeeze is not exposed by Safari; the side-button path is supported. Physical iPad behavior is best-effort and was not covered by automated tests.
+v1.0.0 is a first stable release of the single-user, offline product; the next release adds the self-hosted sync server. Not included yet: real-time collaboration, AI features, audio recording, and decoding of other apps' handwriting strokes. Apple Pencil Pro squeeze is not exposed by Safari; the side-button path is supported. Physical iPad behavior is best-effort and was not covered by automated tests.
 
 ## Contributing and security
 See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md). Third-party licenses and asset provenance: [`ATTRIBUTION.md`](ATTRIBUTION.md).

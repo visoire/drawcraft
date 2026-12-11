@@ -25,6 +25,7 @@ Planned as 1.1.0: self-hosted sync, three-way merge and live sync, plus groups, 
 - The eraser also erases highlighter shapes; the precision eraser trims an unfilled one along its outline.
 - Sticker folders: `element.folderCreate`, `element.folderRename` and `element.folderDelete` manage nested folders (`Parent/Child`, names that differ only in case are one folder); `element.setFolder` moves a sticker, `element.rename` renames it, and `element.save` takes an optional `folder`.
 - Sticker packs: `element.exportPack` writes user stickers with their folders to a `.dcraftstickers` file (all, one folder, or chosen stickers); `element.importPack` adds a pack, skips stickers already in the library and stops at the sticker limit. Packs from the sibling project (`PCST`, version 1) can be imported too.
+- Documentation: `docs/self-hosted-sync-server.md` (install, options, reverse proxy, backup, admin), `docs/API.md`, `docs/SYNC_PROTOCOL.md` and `docs/FILE_FORMAT.md`; README, architecture, roadmap and security policy describe the server.
 - `sync.setPreferenceSync` chooses per device whether appearance (theme, UI scale, contrast) and toolbar settings (palettes, pen sizes, presets, favorites, stylus buttons) are taken from other devices; both stay on by default.
 
 ### Changed
@@ -49,6 +50,11 @@ Planned as 1.1.0: self-hosted sync, three-way merge and live sync, plus groups, 
 - SVG markup is refused when it contains scripts, event handlers, `foreignObject`, animation, external references, a DTD, more than 64 nesting levels or 200,000 nodes, or exceeds 16 MiB (also after SVGZ inflation). The check runs again before every render, so synced or imported markup is never parsed unchecked.
 - On Linux and macOS the file holding the sign-in tokens (`active_session.json`) is now created readable by its owner only (0600).
 - Sticker packs are read with size limits (16 MiB file, 20 MiB unpacked) and rejected when anything follows the content.
+
+### Upgrade notes
+- Clients: update all devices to 1.1. A 1.0 client keeps syncing with a 1.1 server (it gets scheme-2 hashes), but it does not know groups, draw order or vector images, so a notebook it edits and uploads can lose them; it also never uploads changes to images, reveal tapes or flashcards. `.dcraft` files that use groups, draw order or vector images do not open in 1.0.
+- After the update, notebooks with images, reveal tapes or flashcards upload once; this is expected.
+- Server: new in this release (database schema 1). Later versions migrate the database when the server starts; `drawcraft-server migrate --dry-run` shows pending changes beforehand.
 ## [1.0.0] - 2026-11-24
 
 First stable release. Renamed from its working title; the primary file format is now `.dcraft` / `.dcraftpkg` (`DCFT` / `DCPK`), and `.scraft`, `.pcraft` and `.ncraft` files still open.
@@ -65,4 +71,4 @@ First stable release. Renamed from its working title; the primary file format is
 - Original icons, illustrations, stickers and tool icons; all assets recorded in `ATTRIBUTION.md`.
 
 ### Not included
-Sync server and accounts UI, collaboration, AI features, audio recording, and conversion of other apps' handwriting strokes.
+Sync server (the account dialog was already included; corrected after release), collaboration, AI features, audio recording, and conversion of other apps' handwriting strokes.

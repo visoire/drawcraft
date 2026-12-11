@@ -36,6 +36,13 @@ Install the mkcert root CA on the iPad (AirDrop the `rootCA.pem`, then Settings 
 VPN & Device Management, and enable it under Settings > General > About > Certificate Trust
 Settings). Keep `dev-cert/` out of git.
 
+## Sync server from the web app
+
+The web app can sync with a self-hosted `drawcraft-server` (see `docs/self-hosted-sync-server.md`). Two browser rules apply:
+
+- **Mixed content:** a page served over HTTPS cannot call an `http://` server; the browser blocks the request and the app reports that the server cannot be reached. Serve the sync server over HTTPS (reverse proxy) or test both on `http://localhost`.
+- **CORS:** start the server with `--cors-origin <origin of the web app>`, for example `--cors-origin https://notes.example.org`. `*` works only while the server listens on loopback.
+
 ## Hardware checklist (not verifiable without a device)
 
 - Apple Pencil draws; pressure and tilt change the stroke; double-tap / barrel actions work.

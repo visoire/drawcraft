@@ -14,12 +14,15 @@ Installable offline PWA for iPadOS Safari, Android tablets and desktop browsers,
 - Import of PDF, Word, notebook-app backups and `.goodnotes` files (pages only), document-scan cleanup.
 - OPFS / IndexedDB persistence with durable-write acknowledgment; Light and Dark themes.
 
-## Next
+## Next (v1.1)
+- Self-hosted sync server with three-way merge and live sync (done, see Phase 2).
+- Groups and draw order, vector (SVG) images, PDF export that keeps the source pages, export scopes, scribble to erase, sticker packs (done).
 - Floating tool-options bar, lasso filters, eraser sub-modes, page-sidebar outline and bookmark tabs, scroll direction, toolbar customization.
 - Real hardware verification on iPad with Apple Pencil and Magic Keyboard.
 
 ## Phase 2 - Self-hosted sync and native shells
-Sync server (`apps/drawcraft-server`), account UI, native iPadOS / Android shells through `drawcraft-ffi`.
+- Done: sync server `apps/drawcraft-server` (headless, accounts, account Trash, admin commands), three-way merge, live sync over long polling. The account UI already shipped with 1.0.
+- Open: native iPadOS / Android shells through `drawcraft-ffi`; storing sign-in tokens in the system keychain; byte-range transfer of large attachments.
 
 ## Phase 3 - Hybrid canvas and capture
 Infinite whiteboard mode, math tools, camera scanner with deskew and OCR.
