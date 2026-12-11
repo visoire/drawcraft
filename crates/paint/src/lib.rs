@@ -14,18 +14,23 @@ pub mod dynamics;
 pub mod eraser;
 pub mod outline;
 pub mod render;
+pub mod scribble_erase;
 pub mod shape_recognition;
 pub mod spline;
 pub mod stabilizer;
 
 pub use dynamics::{SpineNode, evaluate_spine};
-pub use eraser::{erase_along_path, erase_along_path_filtered, stroke_intersects_circle};
+pub use eraser::{
+    erase_along_path, erase_along_path_filtered, erase_strokes_and_highlighter_shapes,
+    stroke_intersects_circle,
+};
 pub use outline::{
     RibbonMesh, RibbonVertex, ScalableRibbonMesh, ScalableRibbonVertex, build_stroke_ribbon,
     build_stroke_ribbon_scalable,
 };
 pub use render::{graphite_grain_factor, render_stroke_to_surface};
-pub use shape_recognition::recognize_drawn_shape;
+pub use scribble_erase::{Scribble, ScribbleErasePlan, evaluate_scribble_erase};
+pub use shape_recognition::{recognize_drawn_shape, snap_direction_45, straighten_drawn_polyline};
 pub use spline::{
     densify_linear, predict_live_tip, resample_adaptive_catmull_rom,
     resample_centripetal_catmull_rom,

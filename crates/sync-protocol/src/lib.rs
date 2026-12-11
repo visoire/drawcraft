@@ -33,6 +33,50 @@ pub const MAX_PUSH_BATCH_SIZE: usize = 64;
 
 pub const ERR_CODE_PASSWORD_RESET_REQUIRED: &str = "password_reset_required";
 pub const ERR_CODE_PASSWORD_CHANGE_REQUIRED: &str = "password_change_required";
+/// Login refused: the account sits in the server's account trash (restorable by an admin).
+pub const ERR_CODE_ACCOUNT_IN_TRASH: &str = "account_in_trash";
+/// Registration refused: the e-mail address belongs to an account in the server's trash.
+pub const ERR_CODE_EMAIL_IN_TRASH: &str = "email_in_trash";
+/// Registration refused: the username belongs to an account in the server's trash.
+pub const ERR_CODE_USERNAME_IN_TRASH: &str = "username_in_trash";
+/// Too many requests from this client; retry later (HTTP 429).
+pub const ERR_CODE_RATE_LIMITED: &str = "rate_limited";
+/// Request body or notebook exceeds the server limit (HTTP 413).
+pub const ERR_CODE_PAYLOAD_TOO_LARGE: &str = "payload_too_large";
+/// The server does not accept new accounts (HTTP 403).
+pub const ERR_CODE_REGISTRATION_CLOSED: &str = "registration_closed";
+/// Client-side: the server at the URL is not a DrawCraft sync server.
+pub const ERR_CODE_UNSUPPORTED_SERVICE: &str = "unsupported_service";
+
+/// `service` value every DrawCraft sync server reports in [`ServerInfoResponse`]. Clients
+/// refuse other services: hash domains and formats differ, so they cannot interoperate.
+pub const SERVICE_NAME: &str = "drawcraft-server";
+
+/// Request header in which a client states its canonical hash scheme. A server answers
+/// clients without it (DrawCraft v1.0.0) with scheme-2 hashes.
+pub const HASH_SCHEME_HEADER: &str = "x-drawcraft-hash-scheme";
+
+/// Server capability: long-poll `GET /api/v1/sync/wait`.
+pub const FEATURE_SYNC_WAIT: &str = "sync_wait";
+/// Server capability: `POST /api/v1/sync/prune-to-local`.
+pub const FEATURE_PRUNE_TO_LOCAL: &str = "prune_to_local";
+/// Server capability: deleted accounts go to a restorable account trash first.
+pub const FEATURE_ACCOUNT_TRASH: &str = "account_trash";
+/// Server capability: stores merge bases for three-way notebook merges.
+pub const FEATURE_MERGE_V1: &str = "merge_v1";
+
+/// Long-poll bounds for `GET /api/v1/sync/wait` (`timeout_ms` is clamped into this range).
+pub const MIN_WAIT_TIMEOUT_MS: u64 = 1_000;
+pub const MAX_WAIT_TIMEOUT_MS: u64 = 25_000;
+pub const DEFAULT_WAIT_TIMEOUT_MS: u64 = 20_000;
+
+/// Clamps a requested long-poll timeout into [`MIN_WAIT_TIMEOUT_MS`]..=[`MAX_WAIT_TIMEOUT_MS`];
+/// `None` selects [`DEFAULT_WAIT_TIMEOUT_MS`].
+pub fn clamp_wait_timeout_ms(requested: Option<u64>) -> u64 {
+    requested
+        .unwrap_or(DEFAULT_WAIT_TIMEOUT_MS)
+        .clamp(MIN_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS)
+}
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -377,6 +421,38 @@ pub struct ServerInfoResponse {
     pub max_notebook_bytes: usize,
     #[serde(default)]
     pub local_discovery: LocalDiscoverySummary,
+    /// Canonical hash scheme the server computes (missing: scheme 2).
+    #[serde(default = "default_server_hash_scheme")]
+    pub hash_scheme: u32,
+    /// Optional capabilities (`FEATURE_*`); missing on servers that predate them.
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
+fn default_server_hash_scheme() -> u32 {
+    LEGACY_HASH_SCHEME
+}
+
+impl ServerInfoResponse {
+    /// `true` when the server identifies as a DrawCraft sync server.
+    pub fn is_drawcraft_server(&self) -> bool {
+        self.service == SERVICE_NAME
+    }
+
+    /// `true` when the server advertises `feature` (one of the `FEATURE_*` constants).
+    pub fn supports(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
+}
+
+/// Response of `GET /api/v1/sync/wait`: `changed` is `true` once the account's cursor or
+/// preferences version moved past the values the client sent, or `false` on timeout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncWaitResponse {
+    pub changed: bool,
+    pub server_cursor: u64,
+    #[serde(default)]
+    pub prefs_version: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -672,50 +748,81 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     bytes_to_hex(&digest)
 }
 
-fn hash_len_bytes(hasher: &mut Sha256, bytes: &[u8]) {
-    hasher.update((bytes.len() as u64).to_le_bytes());
-    hasher.update(bytes);
+/// Canonical hash scheme written by this client and expected in [`SyncManifest`]-style state.
+///
+/// * `2` - DrawCraft v1.0.0: page images, study tapes and flashcards are **not** covered.
+/// * `3` - DrawCraft v1.1: covers every synced document field (images, study tapes, flashcards).
+pub const HASH_SCHEME: u32 = 3;
+/// Hash scheme of DrawCraft v1.0.0 clients (see [`HASH_SCHEME`]).
+pub const LEGACY_HASH_SCHEME: u32 = 2;
+
+/// Byte sink shared by single and multi-digest hashing so one pass can feed several hashes.
+trait HashSink {
+    fn put(&mut self, bytes: &[u8]);
 }
 
-fn hash_quantized_sample(hasher: &mut Sha256, q: QuantizedSample) {
-    hasher.update(q.x_centipx.to_le_bytes());
-    hasher.update(q.y_centipx.to_le_bytes());
-    hasher.update(q.pressure_q16.to_le_bytes());
-    hasher.update(q.tilt_x_cdeg.to_le_bytes());
-    hasher.update(q.tilt_y_cdeg.to_le_bytes());
-    hasher.update(q.rot_cdeg.to_le_bytes());
-    hasher.update(q.time_ms.to_le_bytes());
+impl HashSink for Sha256 {
+    fn put(&mut self, bytes: &[u8]) {
+        Digest::update(self, bytes);
+    }
 }
 
-fn hash_stroke_into(hasher: &mut Sha256, stroke: &InkStroke) {
-    hasher.update(stroke.id.0.to_le_bytes());
+/// Feeds the same bytes into several digests at once.
+struct MultiHasher<'a, const N: usize>([&'a mut Sha256; N]);
+
+impl<const N: usize> HashSink for MultiHasher<'_, N> {
+    fn put(&mut self, bytes: &[u8]) {
+        for hasher in &mut self.0 {
+            Digest::update(&mut **hasher, bytes);
+        }
+    }
+}
+
+fn hash_len_bytes<H: HashSink + ?Sized>(hasher: &mut H, bytes: &[u8]) {
+    hasher.put(&(bytes.len() as u64).to_le_bytes());
+    hasher.put(bytes);
+}
+
+fn hash_quantized_sample<H: HashSink + ?Sized>(hasher: &mut H, q: QuantizedSample) {
+    hasher.put(&q.x_centipx.to_le_bytes());
+    hasher.put(&q.y_centipx.to_le_bytes());
+    hasher.put(&q.pressure_q16.to_le_bytes());
+    hasher.put(&q.tilt_x_cdeg.to_le_bytes());
+    hasher.put(&q.tilt_y_cdeg.to_le_bytes());
+    hasher.put(&q.rot_cdeg.to_le_bytes());
+    hasher.put(&q.time_ms.to_le_bytes());
+}
+
+fn hash_stroke_into<H: HashSink + ?Sized>(hasher: &mut H, stroke: &InkStroke) {
+    hasher.put(&stroke.id.0.to_le_bytes());
     let clean_pen = stroke.pen.sanitized();
     if let Ok(pen_bytes) = serde_json::to_vec(&clean_pen) {
         hash_len_bytes(hasher, &pen_bytes);
     }
-    hasher.update((stroke.smoothed_points.len() as u64).to_le_bytes());
+    hasher.put(&(stroke.smoothed_points.len() as u64).to_le_bytes());
     for &sample in stroke.smoothed_points.iter() {
         hash_quantized_sample(hasher, sample.quantize());
     }
 }
 
-fn hash_page_into(hasher: &mut Sha256, page: &NotebookPage) {
-    hasher.update(page.width.clamp(64, 8192).to_le_bytes());
-    hasher.update(page.height.clamp(64, 8192).to_le_bytes());
+/// Page fields covered since hash scheme 2 (ink, paper, backdrop, shapes, text).
+fn hash_page_base_into<H: HashSink + ?Sized>(hasher: &mut H, page: &NotebookPage) {
+    hasher.put(&page.width.clamp(64, 8192).to_le_bytes());
+    hasher.put(&page.height.clamp(64, 8192).to_le_bytes());
     if let Ok(tpl) = serde_json::to_vec(&page.paper_template) {
         hash_len_bytes(hasher, &tpl);
     }
     if let Ok(col) = serde_json::to_vec(&page.paper_color) {
         hash_len_bytes(hasher, &col);
     }
-    hasher.update((page.strokes.len() as u64).to_le_bytes());
+    hasher.put(&(page.strokes.len() as u64).to_le_bytes());
     for stroke in &page.strokes {
         hash_stroke_into(hasher, stroke);
     }
     if let Some(backdrop) = page.pdf_backdrop {
-        hasher.update([0xD0]);
-        hasher.update((backdrop.pdf_index as u64).to_le_bytes());
-        hasher.update((backdrop.page_index as u64).to_le_bytes());
+        hasher.put(&[0xD0]);
+        hasher.put(&(backdrop.pdf_index as u64).to_le_bytes());
+        hasher.put(&(backdrop.page_index as u64).to_le_bytes());
     }
     let rot = page.backdrop_rotation % 4;
     if page.bookmarked
@@ -723,13 +830,13 @@ fn hash_page_into(hasher: &mut Sha256, page: &NotebookPage) {
         || page.custom_image_backdrop.is_some()
         || page.custom_template_id.is_some()
     {
-        hasher.update([0xD2]);
-        hasher.update([u8::from(page.bookmarked), rot]);
+        hasher.put(&[0xD2]);
+        hasher.put(&[u8::from(page.bookmarked), rot]);
         if let Some(img_idx) = page.custom_image_backdrop {
-            hasher.update([1]);
-            hasher.update((img_idx as u64).to_le_bytes());
+            hasher.put(&[1]);
+            hasher.put(&(img_idx as u64).to_le_bytes());
         } else {
-            hasher.update([0]);
+            hasher.put(&[0]);
         }
         if let Some(id) = &page.custom_template_id {
             hash_len_bytes(hasher, id.as_bytes());
@@ -738,14 +845,14 @@ fn hash_page_into(hasher: &mut Sha256, page: &NotebookPage) {
         }
     }
     if !page.shapes.is_empty() || !page.texts.is_empty() {
-        hasher.update([0xD5]);
-        hasher.update((page.shapes.len() as u64).to_le_bytes());
+        hasher.put(&[0xD5]);
+        hasher.put(&(page.shapes.len() as u64).to_le_bytes());
         for shape in &page.shapes {
             if let Ok(shape_bytes) = serde_json::to_vec(&shape.sanitized()) {
                 hash_len_bytes(hasher, &shape_bytes);
             }
         }
-        hasher.update((page.texts.len() as u64).to_le_bytes());
+        hasher.put(&(page.texts.len() as u64).to_le_bytes());
         for text in &page.texts {
             if let Ok(text_bytes) = serde_json::to_vec(&text.sanitized()) {
                 hash_len_bytes(hasher, &text_bytes);
@@ -754,25 +861,100 @@ fn hash_page_into(hasher: &mut Sha256, page: &NotebookPage) {
     }
 }
 
-fn hash_document_body_into(hasher: &mut Sha256, doc: &Document) {
-    hasher.update(doc.next_stroke_id.to_le_bytes());
-
-    let pages = doc.resolved_pages();
-    hasher.update((pages.len() as u64).to_le_bytes());
-    for page in &pages {
-        hash_page_into(hasher, page);
+/// Positioned page images (scheme 3). Layout follows the reference implementation: f64 bit
+/// patterns of the sanitized geometry, pixel size and the length-prefixed PNG payload.
+fn hash_page_images_into<H: HashSink + ?Sized>(hasher: &mut H, page: &NotebookPage) {
+    if page.images.is_empty() {
+        return;
     }
+    hasher.put(&[0xD7]);
+    hasher.put(&(page.images.len() as u64).to_le_bytes());
+    for img in &page.images {
+        let clean = img.sanitized();
+        hasher.put(&clean.x.to_bits().to_le_bytes());
+        hasher.put(&clean.y.to_bits().to_le_bytes());
+        hasher.put(&clean.width.to_bits().to_le_bytes());
+        hasher.put(&clean.height.to_bits().to_le_bytes());
+        hasher.put(&clean.angle_degrees.to_bits().to_le_bytes());
+        hasher.put(&clean.pixel_width.to_le_bytes());
+        hasher.put(&clean.pixel_height.to_le_bytes());
+        hash_len_bytes(hasher, &clean.png_bytes);
+    }
+}
+
+/// Reveal tapes (scheme 3), in page order.
+fn hash_page_study_tapes_into<H: HashSink + ?Sized>(hasher: &mut H, page: &NotebookPage) {
+    if page.study_tapes.is_empty() {
+        return;
+    }
+    hasher.put(&[0xD9]);
+    hasher.put(&(page.study_tapes.len() as u64).to_le_bytes());
+    for tape in &page.study_tapes {
+        let clean = tape.sanitized();
+        hasher.put(&clean.id.to_le_bytes());
+        hasher.put(&clean.x.to_bits().to_le_bytes());
+        hasher.put(&clean.y.to_bits().to_le_bytes());
+        hasher.put(&clean.width.to_bits().to_le_bytes());
+        hasher.put(&clean.height.to_bits().to_le_bytes());
+        hasher.put(&clean.color_rgba.to_le_bytes());
+        hasher.put(&[u8::from(clean.revealed)]);
+    }
+}
+
+/// Draw order and groups of strokes and images plus image SVG markup (scheme 3). Shapes and
+/// texts carry their layer values in their serialized form (base block). Emitted only when a
+/// value is set, so pages from before these fields keep their hash.
+fn hash_page_layers_into<H: HashSink + ?Sized>(hasher: &mut H, page: &NotebookPage) {
+    let strokes_layered = page
+        .strokes
+        .iter()
+        .any(|s| s.z_order != 0 || s.group_id != 0);
+    let images_layered = page
+        .images
+        .iter()
+        .any(|i| i.z_order != 0 || i.group_id != 0 || !i.svg_bytes.is_empty());
+    if !strokes_layered && !images_layered {
+        return;
+    }
+    hasher.put(&[0xDB]);
+    hasher.put(&(page.strokes.len() as u64).to_le_bytes());
+    for stroke in &page.strokes {
+        hasher.put(&stroke.z_order.to_le_bytes());
+        hasher.put(&stroke.group_id.to_le_bytes());
+    }
+    hasher.put(&(page.images.len() as u64).to_le_bytes());
+    for img in &page.images {
+        let clean = img.sanitized();
+        hasher.put(&clean.z_order.to_le_bytes());
+        hasher.put(&clean.group_id.to_le_bytes());
+        hash_len_bytes(hasher, &clean.svg_bytes);
+    }
+}
+
+/// Full page content for hash scheme 3. Every block after the scheme-2 base is only emitted
+/// when it carries data, so pages without the newer elements keep a stable encoding.
+fn hash_page_v3_into<H: HashSink + ?Sized>(hasher: &mut H, page: &NotebookPage) {
+    hash_page_base_into(hasher, page);
+    hash_page_images_into(hasher, page);
+    hash_page_study_tapes_into(hasher, page);
+    hash_page_layers_into(hasher, page);
+}
+
+fn hash_pdf_documents_into<H: HashSink + ?Sized>(hasher: &mut H, doc: &Document) {
     if !doc.pdf_documents.is_empty() {
-        hasher.update([0xD1]);
-        hasher.update((doc.pdf_documents.len() as u64).to_le_bytes());
+        hasher.put(&[0xD1]);
+        hasher.put(&(doc.pdf_documents.len() as u64).to_le_bytes());
         for pdf in &doc.pdf_documents {
             hash_len_bytes(hasher, pdf.name.as_bytes());
             hash_len_bytes(hasher, pdf.bytes.as_slice());
         }
     }
+}
+
+fn hash_image_templates_into<H: HashSink + ?Sized>(hasher: &mut H, doc: &Document) {
     if !doc.image_templates.is_empty() {
-        hasher.update([0xD4]);
-        hasher.update((doc.image_templates.len() as u64).to_le_bytes());
+        hasher.put(&[0xD4]);
+        hasher.put(&(doc.image_templates.len() as u64).to_le_bytes());
         for tpl in &doc.image_templates {
             hash_len_bytes(hasher, tpl.name.as_bytes());
             hash_len_bytes(hasher, tpl.png_bytes.as_slice());
@@ -780,87 +962,267 @@ fn hash_document_body_into(hasher: &mut Sha256, doc: &Document) {
     }
 }
 
-fn hash_document_meta_into(hasher: &mut Sha256, doc: &Document) {
+fn hash_folder_tags_marker_into<H: HashSink + ?Sized>(hasher: &mut H, doc: &Document) {
+    let folder = drawcraft_doc::sanitize_folder_path(&doc.folder_path);
+    let tags = drawcraft_doc::sanitize_notebook_tags(&doc.tags);
+    if !folder.is_empty() || doc.favorite || !tags.is_empty() {
+        hasher.put(&[0xD3]);
+        hash_len_bytes(hasher, folder.as_bytes());
+        hasher.put(&[u8::from(doc.favorite)]);
+        hasher.put(&(tags.len() as u64).to_le_bytes());
+        for tag in &tags {
+            hash_len_bytes(hasher, tag.as_bytes());
+        }
+    }
+}
+
+/// Notebook flashcard deck (scheme 3), ordered by card id so list order is irrelevant.
+fn hash_flashcards_into<H: HashSink + ?Sized>(hasher: &mut H, doc: &Document) {
+    if doc.flashcards.is_empty() {
+        return;
+    }
+    let mut cards: Vec<&drawcraft_doc::Flashcard> = doc.flashcards.iter().collect();
+    cards.sort_by_key(|card| card.id);
+    hasher.put(&[0xDA]);
+    hasher.put(&(cards.len() as u64).to_le_bytes());
+    for card in cards {
+        let clean = card.clone().sanitized();
+        hasher.put(&clean.id.to_le_bytes());
+        hash_len_bytes(hasher, clean.front.as_bytes());
+        hash_len_bytes(hasher, clean.back.as_bytes());
+        match clean.source_page {
+            Some(page) => {
+                hasher.put(&[1]);
+                hasher.put(&page.to_le_bytes());
+            }
+            None => hasher.put(&[0]),
+        }
+        let s = clean.schedule;
+        hasher.put(&s.due_ms.to_le_bytes());
+        hasher.put(&s.interval_days.to_le_bytes());
+        hasher.put(&s.ease_permille.to_le_bytes());
+        hasher.put(&s.repetitions.to_le_bytes());
+        hasher.put(&s.lapses.to_le_bytes());
+    }
+}
+
+fn hash_title_cover_into<H: HashSink + ?Sized>(hasher: &mut H, doc: &Document) {
     let clean_title = drawcraft_doc::sanitize_notebook_title(&doc.title);
     hash_len_bytes(hasher, clean_title.as_bytes());
     if let Ok(cover_bytes) = serde_json::to_vec(&doc.cover) {
         hash_len_bytes(hasher, &cover_bytes);
     }
+}
+
+fn hash_meta_after_title_cover_into<H: HashSink + ?Sized>(hasher: &mut H, doc: &Document) {
     let folder = drawcraft_doc::sanitize_folder_path(&doc.folder_path);
     let tags = drawcraft_doc::sanitize_notebook_tags(&doc.tags);
     hash_len_bytes(hasher, folder.as_bytes());
-    hasher.update([u8::from(doc.favorite)]);
-    hasher.update((tags.len() as u64).to_le_bytes());
+    hasher.put(&[u8::from(doc.favorite)]);
+    hasher.put(&(tags.len() as u64).to_le_bytes());
     for tag in &tags {
         hash_len_bytes(hasher, tag.as_bytes());
     }
 }
 
-/// Computes a deterministic SHA-256 hash covering only page, ink, text, shape, image, and backdrop
-/// content (excluding notebook metadata like title, cover, folder, favorite, or tags).
+fn active_index_bytes(doc: &Document) -> [u8; 8] {
+    u64::try_from(doc.active_page_index())
+        .unwrap_or(0)
+        .to_le_bytes()
+}
+
+/// Computes a deterministic SHA-256 hash covering only page, ink, text, shape, image, study and
+/// backdrop content (excluding notebook metadata like title, cover, folder, favorite, or tags).
+///
+/// Hash scheme 3 (domain `drawcraft-doc-body-v2`).
 pub fn canonical_document_body_hash(doc: &Document) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"drawcraft-doc-body-v1");
-    hash_document_body_into(&mut hasher, doc);
+    hasher.put(b"drawcraft-doc-body-v2");
+    hasher.put(&doc.next_stroke_id.to_le_bytes());
+    let pages = doc.resolved_pages();
+    hasher.put(&(pages.len() as u64).to_le_bytes());
+    for page in &pages {
+        hash_page_v3_into(&mut hasher, page);
+    }
+    hash_pdf_documents_into(&mut hasher, doc);
+    hash_image_templates_into(&mut hasher, doc);
+    hash_flashcards_into(&mut hasher, doc);
     bytes_to_hex(&hasher.finalize())
 }
 
 /// Computes a deterministic SHA-256 hash covering only notebook metadata (`title`, `cover`,
 /// `folder_path`, `favorite`, and `tags`) for Last-Write-Wins metadata conflict resolution.
+///
+/// Unchanged between hash schemes 2 and 3.
 pub fn canonical_document_meta_hash(doc: &Document) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"drawcraft-doc-meta-v1");
-    hash_document_meta_into(&mut hasher, doc);
+    hasher.put(b"drawcraft-doc-meta-v1");
+    hash_title_cover_into(&mut hasher, doc);
+    hash_meta_after_title_cover_into(&mut hasher, doc);
     bytes_to_hex(&hasher.finalize())
 }
 
-/// Computes a deterministic SHA-256 content hash for a [`Document`] snapshot,
-/// invariant across `.ncraft` v2 binary save/load and active-page serialization deduplication.
+/// Computes a deterministic SHA-256 content hash for a [`Document`] snapshot, invariant across
+/// binary save/load and active-page serialization deduplication.
+///
+/// Hash scheme 3 (domain `drawcraft-doc-canonical-v3`): covers every synced field, including
+/// page images, study tapes and the flashcard deck.
 pub fn canonical_document_hash(doc: &Document) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"drawcraft-doc-canonical-v2");
-    let clean_title = drawcraft_doc::sanitize_notebook_title(&doc.title);
-    hash_len_bytes(&mut hasher, clean_title.as_bytes());
-    if let Ok(cover_bytes) = serde_json::to_vec(&doc.cover) {
-        hash_len_bytes(&mut hasher, &cover_bytes);
-    }
-    let active_idx = u64::try_from(doc.active_page_index()).unwrap_or(0);
-    hasher.update(active_idx.to_le_bytes());
-    hasher.update(doc.next_stroke_id.to_le_bytes());
-
+    hasher.put(b"drawcraft-doc-canonical-v3");
+    hash_title_cover_into(&mut hasher, doc);
+    hasher.put(&active_index_bytes(doc));
+    hasher.put(&doc.next_stroke_id.to_le_bytes());
     let pages = doc.resolved_pages();
-    hasher.update((pages.len() as u64).to_le_bytes());
+    hasher.put(&(pages.len() as u64).to_le_bytes());
     for page in &pages {
-        hash_page_into(&mut hasher, page);
+        hash_page_v3_into(&mut hasher, page);
     }
-    if !doc.pdf_documents.is_empty() {
-        hasher.update([0xD1]);
-        hasher.update((doc.pdf_documents.len() as u64).to_le_bytes());
-        for pdf in &doc.pdf_documents {
-            hash_len_bytes(&mut hasher, pdf.name.as_bytes());
-            hash_len_bytes(&mut hasher, pdf.bytes.as_slice());
-        }
-    }
-    let folder = drawcraft_doc::sanitize_folder_path(&doc.folder_path);
-    let tags = drawcraft_doc::sanitize_notebook_tags(&doc.tags);
-    if !folder.is_empty() || doc.favorite || !tags.is_empty() {
-        hasher.update([0xD3]);
-        hash_len_bytes(&mut hasher, folder.as_bytes());
-        hasher.update([u8::from(doc.favorite)]);
-        hasher.update((tags.len() as u64).to_le_bytes());
-        for tag in &tags {
-            hash_len_bytes(&mut hasher, tag.as_bytes());
-        }
-    }
-    if !doc.image_templates.is_empty() {
-        hasher.update([0xD4]);
-        hasher.update((doc.image_templates.len() as u64).to_le_bytes());
-        for tpl in &doc.image_templates {
-            hash_len_bytes(&mut hasher, tpl.name.as_bytes());
-            hash_len_bytes(&mut hasher, tpl.png_bytes.as_slice());
-        }
-    }
+    hash_pdf_documents_into(&mut hasher, doc);
+    hash_folder_tags_marker_into(&mut hasher, doc);
+    hash_image_templates_into(&mut hasher, doc);
+    hash_flashcards_into(&mut hasher, doc);
     bytes_to_hex(&hasher.finalize())
+}
+
+/// Computes the scheme-3 hash of one page (domain `drawcraft-page-v1`).
+pub fn canonical_page_hash(page: &NotebookPage) -> String {
+    let mut hasher = Sha256::new();
+    hasher.put(b"drawcraft-page-v1");
+    hash_page_v3_into(&mut hasher, page);
+    bytes_to_hex(&hasher.finalize())
+}
+
+/// Computes [`canonical_page_hash`] for every page of `doc`, in page order.
+pub fn canonical_document_page_hashes(doc: &Document) -> Vec<String> {
+    doc.resolved_pages()
+        .iter()
+        .map(canonical_page_hash)
+        .collect()
+}
+
+/// Scheme-3 canonical hashes of one [`Document`], computed in a single pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentCanonicalHashes {
+    pub content_hash: String,
+    pub body_hash: String,
+    pub meta_hash: String,
+    pub page_hashes: Vec<String>,
+}
+
+/// Computes [`canonical_document_hash`], [`canonical_document_body_hash`],
+/// [`canonical_document_meta_hash`] and [`canonical_document_page_hashes`] in one pass over the
+/// pages and embedded binary assets. Each field equals the result of its single-hash function.
+pub fn canonical_document_all_hashes(doc: &Document) -> DocumentCanonicalHashes {
+    let mut doc_hasher = Sha256::new();
+    doc_hasher.put(b"drawcraft-doc-canonical-v3");
+    let mut body_hasher = Sha256::new();
+    body_hasher.put(b"drawcraft-doc-body-v2");
+    let mut meta_hasher = Sha256::new();
+    meta_hasher.put(b"drawcraft-doc-meta-v1");
+
+    hash_title_cover_into(&mut MultiHasher([&mut doc_hasher, &mut meta_hasher]), doc);
+    hash_meta_after_title_cover_into(&mut meta_hasher, doc);
+
+    doc_hasher.put(&active_index_bytes(doc));
+    let next_id = doc.next_stroke_id.to_le_bytes();
+    let pages = doc.resolved_pages();
+    let page_count = (pages.len() as u64).to_le_bytes();
+    {
+        let mut pair = MultiHasher([&mut doc_hasher, &mut body_hasher]);
+        pair.put(&next_id);
+        pair.put(&page_count);
+    }
+
+    let mut page_hashes = Vec::with_capacity(pages.len());
+    for page in &pages {
+        let mut page_hasher = Sha256::new();
+        page_hasher.put(b"drawcraft-page-v1");
+        hash_page_v3_into(
+            &mut MultiHasher([&mut doc_hasher, &mut body_hasher, &mut page_hasher]),
+            page,
+        );
+        page_hashes.push(bytes_to_hex(&page_hasher.finalize()));
+    }
+
+    hash_pdf_documents_into(&mut MultiHasher([&mut doc_hasher, &mut body_hasher]), doc);
+    hash_folder_tags_marker_into(&mut doc_hasher, doc);
+    {
+        let mut pair = MultiHasher([&mut doc_hasher, &mut body_hasher]);
+        hash_image_templates_into(&mut pair, doc);
+        hash_flashcards_into(&mut pair, doc);
+    }
+
+    DocumentCanonicalHashes {
+        content_hash: bytes_to_hex(&doc_hasher.finalize()),
+        body_hash: bytes_to_hex(&body_hasher.finalize()),
+        meta_hash: bytes_to_hex(&meta_hasher.finalize()),
+        page_hashes,
+    }
+}
+
+/// Hash scheme 2 body hash (DrawCraft v1.0.0, domain `drawcraft-doc-body-v1`).
+///
+/// Kept for manifest migration and for comparing hashes reported by v1.0.0 peers. Does not
+/// cover page images, study tapes or flashcards.
+pub fn canonical_document_body_hash_v2(doc: &Document) -> String {
+    let mut hasher = Sha256::new();
+    hasher.put(b"drawcraft-doc-body-v1");
+    hasher.put(&doc.next_stroke_id.to_le_bytes());
+    let pages = doc.resolved_pages();
+    hasher.put(&(pages.len() as u64).to_le_bytes());
+    for page in &pages {
+        hash_page_base_into(&mut hasher, page);
+    }
+    hash_pdf_documents_into(&mut hasher, doc);
+    hash_image_templates_into(&mut hasher, doc);
+    bytes_to_hex(&hasher.finalize())
+}
+
+/// Hash scheme 2 content hash (DrawCraft v1.0.0, domain `drawcraft-doc-canonical-v2`).
+///
+/// Kept for manifest migration and for comparing hashes reported by v1.0.0 peers. Does not
+/// cover page images, study tapes or flashcards.
+pub fn canonical_document_hash_v2(doc: &Document) -> String {
+    let mut hasher = Sha256::new();
+    hasher.put(b"drawcraft-doc-canonical-v2");
+    hash_title_cover_into(&mut hasher, doc);
+    hasher.put(&active_index_bytes(doc));
+    hasher.put(&doc.next_stroke_id.to_le_bytes());
+    let pages = doc.resolved_pages();
+    hasher.put(&(pages.len() as u64).to_le_bytes());
+    for page in &pages {
+        hash_page_base_into(&mut hasher, page);
+    }
+    hash_pdf_documents_into(&mut hasher, doc);
+    hash_folder_tags_marker_into(&mut hasher, doc);
+    hash_image_templates_into(&mut hasher, doc);
+    bytes_to_hex(&hasher.finalize())
+}
+
+/// Returns `true` when `doc` holds content that hash scheme 2 does not cover: page images,
+/// study tapes or flashcards.
+pub fn has_content_outside_hash_scheme_2(doc: &Document) -> bool {
+    !doc.flashcards.is_empty()
+        || doc
+            .resolved_pages()
+            .iter()
+            .any(|page| !page.images.is_empty() || !page.study_tapes.is_empty())
+}
+
+/// Returns `true` when `hash` is the content hash of `doc` under the current scheme, or under
+/// the legacy (v1.0.0) scheme while `doc` has nothing that scheme 2 ignores. Use for hashes
+/// reported by peers that may still run v1.0.0: a scheme-2 match never hides local image,
+/// study-tape or flashcard content.
+pub fn content_hash_matches_any_scheme(hash: &str, doc: &Document) -> bool {
+    hash == canonical_document_hash(doc)
+        || (!has_content_outside_hash_scheme_2(doc) && hash == canonical_document_hash_v2(doc))
+}
+
+/// Body-hash counterpart of [`content_hash_matches_any_scheme`].
+pub fn body_hash_matches_any_scheme(hash: &str, doc: &Document) -> bool {
+    hash == canonical_document_body_hash(doc)
+        || (!has_content_outside_hash_scheme_2(doc) && hash == canonical_document_body_hash_v2(doc))
 }
 
 /// Computes a deterministic SHA-256 content hash for [`UserStudioConfig`].

@@ -3864,6 +3864,8 @@ mod tests {
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 1_048_576,
                 local_discovery: LocalDiscoverySummary::default(),
+                hash_scheme: drawcraft_sync_protocol::HASH_SCHEME,
+                features: Vec::new(),
             },
         );
         assert!(matches!(
@@ -3919,6 +3921,8 @@ mod tests {
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 1_048_576,
                 local_discovery: LocalDiscoverySummary::default(),
+                hash_scheme: drawcraft_sync_protocol::HASH_SCHEME,
+                features: Vec::new(),
             },
         );
         assert!(app.view.account.is_registration_closed());
@@ -3951,6 +3955,8 @@ mod tests {
                 storage_engine: "redb".to_string(),
                 max_notebook_bytes: 1_048_576,
                 local_discovery: LocalDiscoverySummary::default(),
+                hash_scheme: drawcraft_sync_protocol::HASH_SCHEME,
+                features: Vec::new(),
             },
         );
         app.view.account.error_message = Some("Email already taken".to_string());

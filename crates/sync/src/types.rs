@@ -1,10 +1,15 @@
 use drawcraft_doc::Document;
 use drawcraft_sync_protocol::{
-    AcceptedFolderSync, AcceptedNotebookSync, DEFAULT_SERVER_URL, LocalFolderChange,
-    LocalPrefsPush, ProtocolError, RemoteFolderRecord, RemotePrefsRecord, UserProfile, now_unix_ms,
+    AcceptedFolderSync, AcceptedNotebookSync, DEFAULT_SERVER_URL, HASH_SCHEME, LEGACY_HASH_SCHEME,
+    LocalFolderChange, LocalPrefsPush, ProtocolError, RemoteFolderRecord, RemotePrefsRecord,
+    UserProfile, canonical_document_body_hash, canonical_document_body_hash_v2,
+    canonical_document_hash, canonical_document_hash_v2, has_content_outside_hash_scheme_2,
+    now_unix_ms,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::merge::DocumentMergeBase;
 
 pub const GLOBAL_SYNC_FILE: &str = "active_session.json";
 pub const SYNC_MANIFEST_FILE: &str = "sync_manifest.json";
@@ -189,6 +194,13 @@ pub struct NotebookSyncMeta {
     pub last_error: Option<String>,
     #[serde(default)]
     pub conflict_of_notebook_id: Option<String>,
+    /// Last state shared with the server, used as the three-way merge ancestor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_base: Option<DocumentMergeBase>,
+    /// Content hash the server refused as too large (HTTP 413). The notebook is not uploaded
+    /// again until its content changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_too_large_hash: Option<String>,
 }
 
 impl NotebookSyncMeta {
@@ -257,6 +269,14 @@ pub struct SyncManifest {
     pub tombstones: Vec<NotebookTombstone>,
     #[serde(default)]
     pub last_sync_at_ms: Option<i64>,
+    /// Canonical hash scheme of the stored `last_synced_*hash` values. Manifests written by
+    /// DrawCraft v1.0.0 have no field and use scheme 2.
+    #[serde(default = "legacy_hash_scheme")]
+    pub hash_scheme: u32,
+}
+
+fn legacy_hash_scheme() -> u32 {
+    LEGACY_HASH_SCHEME
 }
 
 impl Default for SyncManifest {
@@ -273,11 +293,49 @@ impl Default for SyncManifest {
             folders: Vec::new(),
             tombstones: Vec::new(),
             last_sync_at_ms: None,
+            hash_scheme: HASH_SCHEME,
         }
     }
 }
 
 impl SyncManifest {
+    /// Upgrades stored synced hashes from an older canonical hash scheme to [`HASH_SCHEME`].
+    ///
+    /// `docs` maps notebook ids to the current local documents. A notebook whose stored hash
+    /// still equals its scheme-2 hash is rewritten to the scheme-3 hash, so an unchanged
+    /// notebook stays clean. Notebooks with images, study tapes or flashcards stay pending
+    /// instead: scheme 2 could not see edits to that content, so they are uploaded once.
+    /// Notebooks missing from `docs` keep their old hash and become dirty on the next check.
+    /// Returns `true` when the manifest changed; a no-op once the scheme is current.
+    pub fn migrate_hash_scheme(&mut self, docs: &[(&str, &Document)]) -> bool {
+        if self.hash_scheme >= HASH_SCHEME {
+            return false;
+        }
+        for meta in &mut self.notebooks {
+            let Some((_, doc)) = docs.iter().find(|(id, _)| *id == meta.notebook_id) else {
+                continue;
+            };
+            if meta.last_synced_hash.is_empty()
+                || meta.last_synced_hash != canonical_document_hash_v2(doc)
+            {
+                continue;
+            }
+            if has_content_outside_hash_scheme_2(doc) {
+                meta.cloud_dirty = true;
+                if meta.status == EntitySyncStatus::Synced {
+                    meta.status = EntitySyncStatus::PendingPush;
+                }
+                continue;
+            }
+            meta.last_synced_hash = canonical_document_hash(doc);
+            if meta.last_synced_body_hash == canonical_document_body_hash_v2(doc) {
+                meta.last_synced_body_hash = canonical_document_body_hash(doc);
+            }
+        }
+        self.hash_scheme = HASH_SCHEME;
+        true
+    }
+
     pub fn meta(&self, notebook_id: &str) -> Option<&NotebookSyncMeta> {
         self.notebooks
             .iter()
@@ -348,8 +406,81 @@ impl SyncManifest {
                 deleted_at_ms: None,
                 last_error: None,
                 conflict_of_notebook_id: None,
+                merge_base: None,
+                blocked_too_large_hash: None,
             });
         }
+    }
+
+    /// Remembers that the server refused `notebook_id` at `content_hash` as too large.
+    pub fn mark_notebook_too_large(&mut self, notebook_id: &str, content_hash: &str, reason: &str) {
+        if let Some(meta) = self
+            .notebooks
+            .iter_mut()
+            .find(|m| m.notebook_id == notebook_id)
+        {
+            meta.blocked_too_large_hash = Some(content_hash.to_string());
+            meta.last_error = Some(reason.to_string());
+            meta.status = EntitySyncStatus::SyncError;
+        }
+    }
+
+    /// `true` while `notebook_id` still has the content the server refused as too large.
+    #[must_use]
+    pub fn is_blocked_too_large(&self, notebook_id: &str, content_hash: &str) -> bool {
+        self.meta(notebook_id)
+            .and_then(|m| m.blocked_too_large_hash.as_deref())
+            .is_some_and(|h| h == content_hash)
+    }
+
+    /// Notebooks currently set aside because the server refused them as too large.
+    pub fn blocked_too_large_ids(&self) -> impl Iterator<Item = &str> {
+        self.notebooks
+            .iter()
+            .filter(|m| m.blocked_too_large_hash.is_some())
+            .map(|m| m.notebook_id.as_str())
+    }
+
+    /// Stored merge ancestor of `notebook_id` (empty when none is known).
+    pub fn merge_base(&self, notebook_id: &str) -> DocumentMergeBase {
+        self.meta(notebook_id)
+            .and_then(|m| m.merge_base.clone())
+            .unwrap_or_default()
+    }
+
+    /// Records `doc` as the shared state of `notebook_id` (after an upload was accepted or a
+    /// server version was applied).
+    pub fn set_merge_base(&mut self, notebook_id: &str, doc: &Document) {
+        if let Some(meta) = self
+            .notebooks
+            .iter_mut()
+            .find(|m| m.notebook_id == notebook_id)
+        {
+            meta.merge_base = Some(DocumentMergeBase::from_document(doc));
+        }
+    }
+
+    /// Remembers the upload of `doc` (hash `content_hash`) for lost-acknowledgement recovery.
+    pub fn record_pending_push(&mut self, notebook_id: &str, doc: &Document, content_hash: &str) {
+        if let Some(meta) = self
+            .notebooks
+            .iter_mut()
+            .find(|m| m.notebook_id == notebook_id)
+        {
+            meta.merge_base
+                .get_or_insert_with(DocumentMergeBase::default)
+                .record_pending_push(doc, content_hash);
+        }
+    }
+
+    /// Promotes the pending upload of `notebook_id` to its ancestor when the server
+    /// acknowledged `acked_hash`. Returns `false` when there was no matching pending upload.
+    pub fn promote_pending_push(&mut self, notebook_id: &str, acked_hash: &str) -> bool {
+        self.notebooks
+            .iter_mut()
+            .find(|m| m.notebook_id == notebook_id)
+            .and_then(|m| m.merge_base.as_mut())
+            .is_some_and(|b| b.promote_pending_push(acked_hash))
     }
 
     pub fn mark_notebook_conflict(
@@ -435,6 +566,7 @@ impl SyncManifest {
             meta.last_synced_at_ms = synced_at_ms;
             meta.deleted_at_ms = None;
             meta.last_error = None;
+            meta.blocked_too_large_hash = None;
             if !still_dirty {
                 meta.conflict_of_notebook_id = None;
             }
@@ -455,6 +587,8 @@ impl SyncManifest {
                 deleted_at_ms: None,
                 last_error: None,
                 conflict_of_notebook_id: None,
+                merge_base: None,
+                blocked_too_large_hash: None,
             });
         }
     }
@@ -639,6 +773,8 @@ pub struct SyncCycleOutcome {
     pub pulled_count: usize,
     pub conflict_count: usize,
     pub synced_at_ms: i64,
+    /// Notebooks the server refused as too large (HTTP 413); every other change still synced.
+    pub blocked_too_large: Vec<String>,
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]

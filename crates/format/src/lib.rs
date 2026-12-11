@@ -14,6 +14,7 @@ pub mod binary;
 pub mod import;
 pub mod package;
 pub mod package_dir;
+pub mod sticker_pack;
 
 use drawcraft_doc::Document;
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,10 @@ pub use package::{
     EARLY_PACKAGE_MAGIC, LEGACY_PACKAGE_MAGIC, MAX_PACKAGE_NOTEBOOKS, MAX_PACKAGE_TRASHED,
     NOTECRAFT_PACKAGE_MAGIC, PACKAGE_MAGIC, PACKAGE_VERSION, PackagedTrashEntry, WorkspacePackage,
     load_package_bytes, looks_like_package_bytes, save_package_bytes,
+};
+pub use sticker_pack::{
+    LEGACY_STICKER_PACK_MAGIC, STICKER_PACK_EXTENSION, STICKER_PACK_MAGIC, StickerPack,
+    load_sticker_pack_bytes, looks_like_sticker_pack_bytes, save_sticker_pack_bytes,
 };
 
 pub const FORMAT_MAGIC: &str = "drawcraft";
@@ -383,6 +388,7 @@ mod tests {
             pixel_width: 640,
             pixel_height: 480,
             png_bytes: Arc::new(fake_png.clone()),
+            ..Default::default()
         };
         doc.images.push(Arc::new(image.clone()));
         doc.sync_active_to_pages();

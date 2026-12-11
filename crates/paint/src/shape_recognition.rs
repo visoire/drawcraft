@@ -713,6 +713,99 @@ fn fit_ellipse_pca(pts: &[Point]) -> Option<EllipseFit> {
     })
 }
 
+/// Most corners a held stroke may have and still be straightened.
+const MAX_POLYLINE_VERTICES: usize = 24;
+
+/// Straightens a held open stroke made of straight runs into its corner samples.
+///
+/// Returns the first sample, one sample per real corner and the last sample, keeping their pen
+/// dynamics. A nearly straight stroke gives just its two ends. Curvy strokes (arcs, writing)
+/// return `None`: they do not fit a few straight segments.
+#[must_use]
+pub fn straighten_drawn_polyline(samples: &[StrokeSample]) -> Option<Vec<StrokeSample>> {
+    let mut clean: Vec<StrokeSample> = Vec::with_capacity(samples.len());
+    for s in samples.iter().filter(|s| s.point().is_finite()) {
+        if clean
+            .last()
+            .is_none_or(|prev: &StrokeSample| prev.point().distance(s.point()) >= 0.75)
+        {
+            clean.push(s.sanitized());
+        }
+    }
+    let pts: Vec<Point> = clean.iter().map(|s| s.point()).collect();
+    let (min_pt, max_pt) = points_bbox(&pts)?;
+    let diag = (max_pt.x - min_pt.x).hypot(max_pt.y - min_pt.y);
+    if pts.len() < 2 || !diag.is_finite() || diag < 4.0 {
+        return None;
+    }
+    let (first, last) = (pts[0], pts[pts.len() - 1]);
+    let chord = first.distance(last);
+    let max_dev = pts
+        .iter()
+        .map(|&p| distance_to_segment(p, first, last).0)
+        .fold(0.0_f64, f64::max);
+    if chord > 1e-3 && max_dev <= (chord * 0.06).max(3.0) {
+        return Some(vec![clean[0], clean[clean.len() - 1]]);
+    }
+    let epsilon = (diag * 0.035).clamp(1.5, 12.0);
+    let kept = prune_weak_corners(&pts, rdp_indices(&pts, epsilon), diag);
+    if kept.len() < 2 || kept.len() > MAX_POLYLINE_VERTICES {
+        return None;
+    }
+    // Real corners turn sharply and every run between them is straight on its own; an arc
+    // split into short pieces fails one of the two.
+    let sharp = kept
+        .windows(3)
+        .all(|w| vertex_turn_angle_deg(pts[w[0]], pts[w[1]], pts[w[2]]) >= 40.0);
+    let straight_runs = kept.windows(2).all(|w| {
+        let (a, b) = (pts[w[0]], pts[w[1]]);
+        let limit = (a.distance(b) * 0.03).max(2.5);
+        pts[w[0]..=w[1]]
+            .iter()
+            .all(|&p| distance_to_segment(p, a, b).0 <= limit)
+    });
+    (sharp && straight_runs).then(|| kept.iter().filter_map(|&i| clean.get(i).copied()).collect())
+}
+
+/// Removes vertices that barely turn or sit on a tiny stub, shallowest first.
+fn prune_weak_corners(pts: &[Point], mut kept: Vec<usize>, diag: f64) -> Vec<usize> {
+    let min_seg = (diag * 0.045).clamp(4.0, 14.0);
+    loop {
+        let weakest = (1..kept.len().saturating_sub(1))
+            .filter_map(|pos| {
+                let (a, b, c) = (pts[kept[pos - 1]], pts[kept[pos]], pts[kept[pos + 1]]);
+                let turn = vertex_turn_angle_deg(a, b, c);
+                let stub = a.distance(b).min(b.distance(c)) < min_seg;
+                (turn < 25.0 || (stub && turn < 45.0)).then_some((pos, turn))
+            })
+            .min_by(|x, y| x.1.total_cmp(&y.1));
+        match weakest {
+            Some((pos, _)) => {
+                kept.remove(pos);
+            }
+            None => return kept,
+        }
+    }
+}
+
+/// Moves `to` onto the nearest multiple of 45 degrees around `from` when the line is within
+/// `tolerance_deg` of it; the length is kept.
+#[must_use]
+pub fn snap_direction_45(from: Point, to: Point, tolerance_deg: f64) -> Point {
+    let (dx, dy) = (to.x - from.x, to.y - from.y);
+    let len = dx.hypot(dy);
+    if !(len.is_finite() && len > 1e-6 && tolerance_deg.is_finite()) {
+        return to;
+    }
+    let angle = dy.atan2(dx).to_degrees();
+    let snapped = (angle / 45.0).round() * 45.0;
+    if (angle - snapped).abs() > tolerance_deg.clamp(0.0, 22.5) {
+        return to;
+    }
+    let rad = snapped.to_radians();
+    Point::new(from.x + len * rad.cos(), from.y + len * rad.sin())
+}
+
 fn snap_right_angle(deg: f64) -> f64 {
     let mut a = (deg + 180.0).rem_euclid(360.0) - 180.0;
     for target in [-180.0, -90.0, 0.0, 90.0, 180.0] {
@@ -726,6 +819,87 @@ fn snap_right_angle(deg: f64) -> f64 {
         }
     }
     a
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod hold_tests {
+    use super::*;
+
+    /// Samples every 2 px along the corners, with a small alternating wobble.
+    fn wobbly(corners: &[(f64, f64)]) -> Vec<StrokeSample> {
+        let mut out = Vec::new();
+        for (seg, w) in corners.windows(2).enumerate() {
+            let (a, b) = (Point::new(w[0].0, w[0].1), Point::new(w[1].0, w[1].1));
+            let n = (a.distance(b) / 2.0).ceil() as usize;
+            for k in 0..n {
+                let p = a.lerp(b, k as f64 / n as f64);
+                let jitter = if (k + seg) % 2 == 0 { 0.8 } else { -0.8 };
+                out.push(StrokeSample::from_xy_pressure(
+                    p.x + jitter,
+                    p.y - jitter,
+                    0.6,
+                ));
+            }
+        }
+        let (x, y) = corners[corners.len() - 1];
+        out.push(StrokeSample::from_xy_pressure(x, y, 0.6));
+        out
+    }
+
+    #[test]
+    fn a_zigzag_keeps_its_corners() {
+        let corners = [(0.0, 0.0), (80.0, 0.0), (80.0, 60.0), (160.0, 60.0)];
+        let v = straighten_drawn_polyline(&wobbly(&corners)).unwrap();
+        assert_eq!(v.len(), 4);
+        for (s, &(x, y)) in v.iter().zip(&corners) {
+            assert!(
+                s.point().distance(Point::new(x, y)) < 3.0,
+                "{s:?} vs ({x}, {y})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wobbly_line_gives_its_two_ends() {
+        let v = straighten_drawn_polyline(&wobbly(&[(10.0, 10.0), (200.0, 30.0)])).unwrap();
+        assert_eq!(v.len(), 2);
+    }
+
+    #[test]
+    fn arcs_and_hostile_input_are_not_straightened() {
+        let arc: Vec<StrokeSample> = (0..=60)
+            .map(|i| {
+                let a = std::f64::consts::PI * f64::from(i) / 60.0;
+                StrokeSample::from_xy_pressure(100.0 + 80.0 * a.cos(), 100.0 + 80.0 * a.sin(), 0.5)
+            })
+            .collect();
+        assert!(straighten_drawn_polyline(&arc).is_none());
+        let mut bad = wobbly(&[(0.0, 0.0), (50.0, 0.0)]);
+        bad[3].x = f64::NAN;
+        bad[4].y = f64::INFINITY;
+        assert_eq!(straighten_drawn_polyline(&bad).map(|v| v.len()), Some(2));
+        assert!(straighten_drawn_polyline(&[]).is_none());
+        assert!(
+            straighten_drawn_polyline(&[StrokeSample::from_xy_pressure(1.0, 1.0, 0.5)]).is_none()
+        );
+    }
+
+    #[test]
+    fn lines_snap_to_45_degree_steps_within_the_tolerance() {
+        let o = Point::new(0.0, 0.0);
+        let near_diag = Point::new(100.0, 107.0);
+        let snapped = snap_direction_45(o, near_diag, 6.0);
+        assert!((snapped.x - snapped.y).abs() < 1e-9);
+        assert!((snapped.distance(o) - near_diag.distance(o)).abs() < 1e-9);
+        let flat = snap_direction_45(o, Point::new(100.0, -4.0), 6.0);
+        assert!(flat.y.abs() < 1e-9 && (flat.x - 100.0_f64.hypot(4.0)).abs() < 1e-9);
+        let free = Point::new(100.0, 58.0);
+        assert_eq!(snap_direction_45(o, free, 6.0), free);
+        assert_eq!(snap_direction_45(o, o, 6.0), o);
+        let nan = Point::new(f64::NAN, 1.0);
+        assert!(!snap_direction_45(o, nan, 6.0).is_finite());
+    }
 }
 
 #[cfg(test)]

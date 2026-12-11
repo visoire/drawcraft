@@ -5,13 +5,14 @@ use drawcraft_color::Color;
 use drawcraft_doc::{
     BufferAveraging, BufferPreprocessor, Document, EmbeddedImageTemplate, EmbeddedPdf, Flashcard,
     GeometricShape, InkStroke, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES, MAX_DOCUMENT_IMAGE_TEMPLATE_BYTES,
-    MAX_DOCUMENT_IMAGE_TEMPLATES, MAX_FLASHCARDS, MAX_IMAGE_PNG_BYTES, MAX_PAGE_IMAGES,
-    MAX_PAGE_SHAPES, MAX_PAGE_TEXT_ITEMS, MAX_POLYGON_VERTICES, MAX_STUDY_TAPES_PER_PAGE,
-    MAX_TAGS_PER_NOTEBOOK, MAX_TEXT_SPANS, NotebookCover, NotebookPage, PageImage, PaperColor,
-    PaperTemplate, PdfPageBackdrop, PenKind, PenSettings, Point, PressureCurve, QuantizedSample,
-    ReviewSchedule, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizerMode, StrokeId,
-    StrokeSample, StudyTapeItem, TextAlignment, TextFont, TextItem, TextSpan, sanitize_folder_path,
-    sanitize_notebook_id, sanitize_notebook_tags, sanitize_template_id,
+    MAX_DOCUMENT_IMAGE_TEMPLATES, MAX_FLASHCARDS, MAX_IMAGE_PNG_BYTES, MAX_IMAGE_SVG_BYTES,
+    MAX_PAGE_IMAGES, MAX_PAGE_SHAPES, MAX_PAGE_TEXT_ITEMS, MAX_POLYGON_VERTICES,
+    MAX_STUDY_TAPES_PER_PAGE, MAX_TAGS_PER_NOTEBOOK, MAX_TEXT_SPANS, NotebookCover, NotebookPage,
+    PageImage, PaperColor, PaperTemplate, PdfPageBackdrop, PenKind, PenSettings, Point,
+    PressureCurve, QuantizedSample, ReviewSchedule, ShapeKind, ShapeLineStyle, SmoothingConfig,
+    StabilizerMode, StrokeId, StrokeSample, StudyTapeItem, TextAlignment, TextFont, TextItem,
+    TextSpan, sanitize_folder_path, sanitize_notebook_id, sanitize_notebook_tags,
+    sanitize_template_id,
 };
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 
@@ -269,6 +270,120 @@ const EXT_TAG_SHAPES_AND_RICH_TEXT: u8 = 7;
 const EXT_TAG_DOCUMENT_IDENTITY: u8 = 8;
 /// DrawCraft extension: per-page study tapes plus the notebook flashcard deck.
 const EXT_TAG_STUDY_ITEMS: u8 = 9;
+/// Length-prefixed extension container (`sub_tag: u8`, `len: varint`, `payload`). Decoders skip
+/// sub-tags they do not know, so every extension added after 1.0 lives inside it.
+const EXT_TAG_CONTAINER: u8 = 0x7F;
+/// Container sub-tag: per-element draw order (same payload layout as `.pcraft` tag 9).
+const SUB_TAG_ELEMENT_Z_ORDER: u8 = 32;
+/// Container sub-tag: per-element group ids (same payload layout as `.pcraft` tag 10).
+const SUB_TAG_ELEMENT_GROUPS: u8 = 33;
+/// Container sub-tag: vector SVG payloads of page images (same layout as `.pcraft` tag 11).
+const SUB_TAG_IMAGE_SVGS: u8 = 34;
+/// `.pcraft` (0.9.6 and later) tag numbers. Only valid in files with [`LEGACY_BINARY_MAGIC`].
+const PCRAFT_EXT_TAG_ELEMENT_Z_ORDER: u8 = 9;
+const PCRAFT_EXT_TAG_ELEMENT_GROUPS: u8 = 10;
+const PCRAFT_EXT_TAG_IMAGE_SVGS: u8 = 11;
+
+/// Extension tag numbering of a binary v2 file, chosen by its magic (the two lines assigned
+/// tags 9 and up independently).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExtTagTable {
+    /// `DCFT`, `SCFT`, `NCFT`: tag 9 = study items, newer extensions in [`EXT_TAG_CONTAINER`].
+    DrawCraft,
+    /// `PCFT`: tag 9 = element z-order, 10 = element groups, 11 = image SVGs.
+    Pcraft,
+}
+
+/// Extension blocks known to the decoder, independent of their tag number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ext {
+    PageObjects,
+    TextBoxWidths,
+    TextLinks,
+    PdfBackdrops,
+    LibraryMeta,
+    PageExtrasAndTemplates,
+    ShapesAndRichText,
+    DocumentIdentity,
+    StudyItems,
+    ElementZOrder,
+    ElementGroups,
+    ImageSvgs,
+    Container,
+}
+
+impl ExtTagTable {
+    fn for_file(bytes: &[u8]) -> Self {
+        if bytes.starts_with(LEGACY_BINARY_MAGIC) {
+            Self::Pcraft
+        } else {
+            Self::DrawCraft
+        }
+    }
+
+    fn classify(self, tag: u8) -> Option<Ext> {
+        Some(match (self, tag) {
+            (_, EXT_TAG_PAGE_OBJECTS) => Ext::PageObjects,
+            (_, EXT_TAG_TEXT_BOX_WIDTHS) => Ext::TextBoxWidths,
+            (_, EXT_TAG_TEXT_LINKS) => Ext::TextLinks,
+            (_, EXT_TAG_PDF_BACKDROPS) => Ext::PdfBackdrops,
+            (_, EXT_TAG_LIBRARY_META) => Ext::LibraryMeta,
+            (_, EXT_TAG_PAGE_EXTRAS_AND_TEMPLATES) => Ext::PageExtrasAndTemplates,
+            (_, EXT_TAG_SHAPES_AND_RICH_TEXT) => Ext::ShapesAndRichText,
+            (_, EXT_TAG_DOCUMENT_IDENTITY) => Ext::DocumentIdentity,
+            (Self::DrawCraft, EXT_TAG_STUDY_ITEMS) => Ext::StudyItems,
+            (Self::DrawCraft, EXT_TAG_CONTAINER) => Ext::Container,
+            (Self::Pcraft, PCRAFT_EXT_TAG_ELEMENT_Z_ORDER) => Ext::ElementZOrder,
+            (Self::Pcraft, PCRAFT_EXT_TAG_ELEMENT_GROUPS) => Ext::ElementGroups,
+            (Self::Pcraft, PCRAFT_EXT_TAG_IMAGE_SVGS) => Ext::ImageSvgs,
+            _ => return None,
+        })
+    }
+}
+
+impl Ext {
+    fn from_container_sub_tag(sub_tag: u8) -> Option<Self> {
+        match sub_tag {
+            SUB_TAG_ELEMENT_Z_ORDER => Some(Self::ElementZOrder),
+            SUB_TAG_ELEMENT_GROUPS => Some(Self::ElementGroups),
+            SUB_TAG_IMAGE_SVGS => Some(Self::ImageSvgs),
+            _ => None,
+        }
+    }
+
+    /// Blocks that index into page objects and therefore must follow [`Ext::PageObjects`].
+    fn needs_page_objects(self) -> bool {
+        matches!(
+            self,
+            Self::TextBoxWidths | Self::TextLinks | Self::ShapesAndRichText | Self::ImageSvgs
+        )
+    }
+}
+
+/// Tracks which extension blocks were already read; each may appear once (the container
+/// itself may repeat, its known sub-tags may not).
+#[derive(Default)]
+struct SeenExtensions(u32);
+
+impl SeenExtensions {
+    fn bit(ext: Ext) -> u32 {
+        1 << (ext as u32)
+    }
+
+    fn allows(&self, ext: Ext) -> bool {
+        if ext == Ext::Container {
+            return true;
+        }
+        if ext.needs_page_objects() && self.0 & Self::bit(Ext::PageObjects) == 0 {
+            return false;
+        }
+        self.0 & Self::bit(ext) == 0
+    }
+
+    fn mark(&mut self, ext: Ext) {
+        self.0 |= Self::bit(ext);
+    }
+}
 
 fn write_f32(out: &mut Vec<u8>, v: f32) {
     out.extend_from_slice(&v.to_le_bytes());
@@ -547,6 +662,7 @@ fn read_page_image(r: &mut Reader<'_>) -> Result<Arc<PageImage>, FormatError> {
             pixel_width,
             pixel_height,
             png_bytes: Arc::new(png_bytes),
+            ..Default::default()
         }
         .sanitized(),
     ))
@@ -607,6 +723,7 @@ fn write_page_extensions(out: &mut Vec<u8>, doc: &Document, pages: &[NotebookPag
     write_page_extras_extension(out, &doc.image_templates, pages);
     write_document_identity_extension(out, doc);
     write_study_items_extension(out, &doc.flashcards, pages);
+    write_layer_container_extensions(out, pages);
 }
 
 fn write_study_items_extension(
@@ -1080,71 +1197,301 @@ fn read_text_widths_extension(
 fn read_page_extensions(
     r: &mut Reader<'_>,
     pages: &mut [NotebookPage],
+    table: ExtTagTable,
 ) -> Result<DecodedExtensions, FormatError> {
     let mut ext = DecodedExtensions::default();
-    let mut seen_objects = false;
-    let mut seen_text_widths = false;
-    let mut seen_text_links = false;
-    let mut seen_pdf_backdrops = false;
-    let mut seen_library_meta = false;
-    let mut seen_page_extras = false;
-    let mut seen_shapes_rich_text = false;
-    let mut seen_identity = false;
-    let mut seen_study = false;
+    let mut seen = SeenExtensions::default();
     while r.has_remaining() {
         let tag = r.read_u8()?;
-        match tag {
-            EXT_TAG_PAGE_OBJECTS if !seen_objects => {
-                seen_objects = true;
-                read_page_objects_extension(r, pages)?;
-            }
-            EXT_TAG_TEXT_BOX_WIDTHS if seen_objects && !seen_text_widths => {
-                seen_text_widths = true;
-                read_text_widths_extension(r, pages)?;
-            }
-            EXT_TAG_TEXT_LINKS if seen_objects && !seen_text_links => {
-                seen_text_links = true;
-                read_text_links_extension(r, pages)?;
-            }
-            EXT_TAG_PDF_BACKDROPS if !seen_pdf_backdrops => {
-                seen_pdf_backdrops = true;
-                read_pdf_backdrops_extension(r, &mut ext.pdf_documents, pages)?;
-            }
-            EXT_TAG_LIBRARY_META if !seen_library_meta => {
-                seen_library_meta = true;
-                read_library_meta_extension(r, &mut ext)?;
-            }
-            EXT_TAG_PAGE_EXTRAS_AND_TEMPLATES if !seen_page_extras => {
-                seen_page_extras = true;
-                read_page_extras_extension(r, &mut ext.image_templates, pages)?;
-            }
-            EXT_TAG_SHAPES_AND_RICH_TEXT if seen_objects && !seen_shapes_rich_text => {
-                seen_shapes_rich_text = true;
-                read_shapes_and_rich_text_extension(r, pages)?;
-            }
-            EXT_TAG_DOCUMENT_IDENTITY if !seen_identity => {
-                seen_identity = true;
-                read_document_identity_extension(r, &mut ext)?;
-            }
-            EXT_TAG_STUDY_ITEMS if !seen_study => {
-                seen_study = true;
-                read_study_items_extension(r, pages, &mut ext.flashcards)?;
-            }
-            _ => {
-                return Err(FormatError::BinaryCorrupt(format!(
-                    "unknown binary extension tag {tag}"
-                )));
-            }
-        }
+        let Some(kind) = table.classify(tag).filter(|kind| seen.allows(*kind)) else {
+            return Err(FormatError::BinaryCorrupt(format!(
+                "unknown binary extension tag {tag}"
+            )));
+        };
+        seen.mark(kind);
+        read_extension(kind, r, pages, &mut ext, &mut seen)?;
     }
     Ok(ext)
 }
 
+fn read_extension(
+    kind: Ext,
+    r: &mut Reader<'_>,
+    pages: &mut [NotebookPage],
+    ext: &mut DecodedExtensions,
+    seen: &mut SeenExtensions,
+) -> Result<(), FormatError> {
+    match kind {
+        Ext::PageObjects => read_page_objects_extension(r, pages),
+        Ext::TextBoxWidths => read_text_widths_extension(r, pages),
+        Ext::TextLinks => read_text_links_extension(r, pages),
+        Ext::PdfBackdrops => read_pdf_backdrops_extension(r, &mut ext.pdf_documents, pages),
+        Ext::LibraryMeta => read_library_meta_extension(r, ext),
+        Ext::PageExtrasAndTemplates => {
+            read_page_extras_extension(r, &mut ext.image_templates, pages)
+        }
+        Ext::ShapesAndRichText => read_shapes_and_rich_text_extension(r, pages),
+        Ext::DocumentIdentity => read_document_identity_extension(r, ext),
+        Ext::StudyItems => read_study_items_extension(r, pages, &mut ext.flashcards),
+        Ext::ElementZOrder => read_element_layer_extension(r, pages, Layer::ZOrder),
+        Ext::ElementGroups => read_element_layer_extension(r, pages, Layer::Group),
+        Ext::ImageSvgs => read_image_svgs_extension(r, pages),
+        Ext::Container => read_container_extension(r, pages, seen),
+    }
+}
+
+/// Reads one [`EXT_TAG_CONTAINER`] block. Unknown sub-tags are skipped; a known sub-tag must
+/// appear at most once and consume exactly its payload.
+fn read_container_extension(
+    r: &mut Reader<'_>,
+    pages: &mut [NotebookPage],
+    seen: &mut SeenExtensions,
+) -> Result<(), FormatError> {
+    let sub_tag = r.read_u8()?;
+    let max_len = r.remaining();
+    let len = r.read_varint_usize(max_len, "extension container")?;
+    let mut sub = Reader::new(r.read_bytes(len)?);
+    let Some(kind) = Ext::from_container_sub_tag(sub_tag) else {
+        log::warn!("skipping unknown binary extension sub-tag {sub_tag} ({len} bytes)");
+        return Ok(());
+    };
+    if !seen.allows(kind) {
+        return Err(FormatError::BinaryCorrupt(format!(
+            "unexpected or duplicate binary extension sub-tag {sub_tag}"
+        )));
+    }
+    seen.mark(kind);
+    match kind {
+        Ext::ElementZOrder => read_element_layer_extension(&mut sub, pages, Layer::ZOrder)?,
+        Ext::ElementGroups => read_element_layer_extension(&mut sub, pages, Layer::Group)?,
+        _ => read_image_svgs_extension(&mut sub, pages)?,
+    }
+    if sub.has_remaining() {
+        return Err(FormatError::BinaryCorrupt(format!(
+            "binary extension sub-tag {sub_tag} has {} trailing bytes",
+            sub.remaining()
+        )));
+    }
+    Ok(())
+}
+
+/// Which per-element layer value a layer extension carries.
+#[derive(Clone, Copy)]
+enum Layer {
+    ZOrder,
+    Group,
+}
+
+impl Layer {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::ZOrder => "element z-order",
+            Self::Group => "element group",
+        }
+    }
+}
+
+/// Element slices of one page, capped like the page-object encoder caps them, so layer
+/// indices always point at an element a reader will have.
+struct CappedPageSlices<'a> {
+    strokes: &'a [Arc<InkStroke>],
+    texts: &'a [Arc<TextItem>],
+    shapes: &'a [Arc<GeometricShape>],
+    images: &'a [Arc<PageImage>],
+}
+
+fn capped_page_slices(page: &NotebookPage) -> CappedPageSlices<'_> {
+    CappedPageSlices {
+        strokes: &page.strokes[..page.strokes.len().min(MAX_STROKES_PER_PAGE)],
+        texts: &page.texts[..page.texts.len().min(MAX_PAGE_TEXT_ITEMS)],
+        shapes: &page.shapes[..page.shapes.len().min(MAX_PAGE_SHAPES)],
+        images: &page.images[..page.images.len().min(MAX_PAGE_IMAGES)],
+    }
+}
+
+/// Writes `count` and the non-zero `(index, value)` pairs of one element list.
+fn write_layer_entries<T>(out: &mut Vec<u8>, items: &[Arc<T>], value: impl Fn(&T) -> u64) {
+    let entries: Vec<(usize, u64)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            let v = value(item);
+            (v > 0).then_some((idx, v))
+        })
+        .collect();
+    write_varint(out, entries.len() as u64);
+    for (idx, v) in entries {
+        write_varint(out, idx as u64);
+        write_varint(out, v);
+    }
+}
+
+/// Reads `count` and `(index, value)` pairs for one element list; indices must be in range.
+fn read_layer_entries<T: Clone>(
+    r: &mut Reader<'_>,
+    items: &mut [Arc<T>],
+    label: &str,
+    set: impl Fn(&mut T, u64),
+) -> Result<(), FormatError> {
+    let count = r.read_varint_usize(items.len(), label)?;
+    let max_idx = items.len().saturating_sub(1);
+    for _ in 0..count {
+        let idx = r.read_varint_usize(max_idx, label)?;
+        let value = r.read_varint()?;
+        if let Some(slot) = items.get_mut(idx) {
+            set(Arc::make_mut(slot), value);
+        }
+    }
+    Ok(())
+}
+
+/// Encodes per-element draw order or group ids: for every page and each of strokes, texts,
+/// shapes and images a count followed by `(index, value)` pairs. Empty when nothing is set.
+fn encode_element_layer_payload(pages: &[NotebookPage], layer: Layer) -> Option<Vec<u8>> {
+    let pick_stroke = |s: &InkStroke| match layer {
+        Layer::ZOrder => s.z_order,
+        Layer::Group => s.group_id,
+    };
+    let pick_text = |s: &TextItem| match layer {
+        Layer::ZOrder => s.z_order,
+        Layer::Group => s.group_id,
+    };
+    let pick_shape = |s: &GeometricShape| match layer {
+        Layer::ZOrder => s.z_order,
+        Layer::Group => s.group_id,
+    };
+    let pick_image = |s: &PageImage| match layer {
+        Layer::ZOrder => s.z_order,
+        Layer::Group => s.group_id,
+    };
+    let used = pages.iter().any(|p| {
+        let s = capped_page_slices(p);
+        s.strokes.iter().any(|i| pick_stroke(i) > 0)
+            || s.texts.iter().any(|i| pick_text(i) > 0)
+            || s.shapes.iter().any(|i| pick_shape(i) > 0)
+            || s.images.iter().any(|i| pick_image(i) > 0)
+    });
+    if !used {
+        return None;
+    }
+    let mut out = Vec::new();
+    for page in pages {
+        let s = capped_page_slices(page);
+        write_layer_entries(&mut out, s.strokes, pick_stroke);
+        write_layer_entries(&mut out, s.texts, pick_text);
+        write_layer_entries(&mut out, s.shapes, pick_shape);
+        write_layer_entries(&mut out, s.images, pick_image);
+    }
+    Some(out)
+}
+
+/// Decodes a payload written by [`encode_element_layer_payload`].
+fn read_element_layer_extension(
+    r: &mut Reader<'_>,
+    pages: &mut [NotebookPage],
+    layer: Layer,
+) -> Result<(), FormatError> {
+    let label = layer.label();
+    for page in pages {
+        read_layer_entries(r, &mut page.strokes, label, |s, v| match layer {
+            Layer::ZOrder => s.z_order = v,
+            Layer::Group => s.group_id = v,
+        })?;
+        read_layer_entries(r, &mut page.texts, label, |s, v| match layer {
+            Layer::ZOrder => s.z_order = v,
+            Layer::Group => s.group_id = v,
+        })?;
+        read_layer_entries(r, &mut page.shapes, label, |s, v| match layer {
+            Layer::ZOrder => s.z_order = v,
+            Layer::Group => s.group_id = v,
+        })?;
+        read_layer_entries(r, &mut page.images, label, |s, v| match layer {
+            Layer::ZOrder => s.z_order = v,
+            Layer::Group => s.group_id = v,
+        })?;
+    }
+    Ok(())
+}
+
+/// Encodes vector SVG payloads of page images (`count`, then `index`, `len`, bytes).
+fn encode_image_svgs_payload(pages: &[NotebookPage]) -> Option<Vec<u8>> {
+    let used = pages
+        .iter()
+        .any(|p| capped_page_slices(p).images.iter().any(|im| im.is_svg()));
+    if !used {
+        return None;
+    }
+    let mut out = Vec::new();
+    for page in pages {
+        let entries: Vec<(usize, Arc<Vec<u8>>)> = capped_page_slices(page)
+            .images
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, im)| {
+                let clean = im.sanitized();
+                clean.is_svg().then_some((idx, clean.svg_bytes))
+            })
+            .collect();
+        write_varint(&mut out, entries.len() as u64);
+        for (idx, svg) in entries {
+            write_varint(&mut out, idx as u64);
+            write_varint(&mut out, svg.len() as u64);
+            out.extend_from_slice(&svg);
+        }
+    }
+    Some(out)
+}
+
+/// Decodes a payload written by [`encode_image_svgs_payload`].
+fn read_image_svgs_extension(
+    r: &mut Reader<'_>,
+    pages: &mut [NotebookPage],
+) -> Result<(), FormatError> {
+    for page in pages {
+        let count = r.read_varint_usize(page.images.len(), "image svg")?;
+        let max_idx = page.images.len().saturating_sub(1);
+        for _ in 0..count {
+            let idx = r.read_varint_usize(max_idx, "image svg index")?;
+            let svg_len = r.read_varint_usize(MAX_IMAGE_SVG_BYTES, "image svg bytes")?;
+            let svg = r.read_bytes(svg_len)?.to_vec();
+            if let Some(slot) = page.images.get_mut(idx) {
+                let image = Arc::make_mut(slot);
+                image.svg_bytes = Arc::new(svg);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes one [`EXT_TAG_CONTAINER`] block (`sub_tag`, length, payload).
+fn write_container_block(out: &mut Vec<u8>, sub_tag: u8, payload: &[u8]) {
+    out.push(EXT_TAG_CONTAINER);
+    out.push(sub_tag);
+    write_varint(out, payload.len() as u64);
+    out.extend_from_slice(payload);
+}
+
+/// Writes the container blocks for draw order, groups and image SVGs, each only when used, so
+/// documents without these features stay byte-identical to v1.0.0.
+fn write_layer_container_extensions(out: &mut Vec<u8>, pages: &[NotebookPage]) {
+    if let Some(payload) = encode_element_layer_payload(pages, Layer::ZOrder) {
+        write_container_block(out, SUB_TAG_ELEMENT_Z_ORDER, &payload);
+    }
+    if let Some(payload) = encode_element_layer_payload(pages, Layer::Group) {
+        write_container_block(out, SUB_TAG_ELEMENT_GROUPS, &payload);
+    }
+    if let Some(payload) = encode_image_svgs_payload(pages) {
+        write_container_block(out, SUB_TAG_IMAGE_SVGS, &payload);
+    }
+}
 fn write_shapes_and_rich_text_extension(out: &mut Vec<u8>, pages: &[NotebookPage]) {
     let any_shape_extras = pages.iter().any(|p| {
         p.shapes.iter().any(|s| {
             let s = s.sanitized();
-            s.fill_color.is_some() || s.line_style != ShapeLineStyle::Solid || !s.points.is_empty()
+            s.fill_color.is_some()
+                || s.line_style != ShapeLineStyle::Solid
+                || !s.points.is_empty()
+                || s.is_highlighter
         })
     });
     let any_rich_text = pages.iter().any(|p| {
@@ -1170,7 +1517,11 @@ fn write_shapes_and_rich_text_extension(out: &mut Vec<u8>, pages: &[NotebookPage
             };
             let has_fill = clean.fill_color.is_some();
             let has_pts = !clean.points.is_empty();
-            let flags = u8::from(has_fill) | (style_bits << 1) | (u8::from(has_pts) << 3);
+            // Bit 4 is reserved (open outlines in the sibling format); bit 5 marks highlighter shapes.
+            let flags = u8::from(has_fill)
+                | (style_bits << 1)
+                | (u8::from(has_pts) << 3)
+                | (u8::from(clean.is_highlighter) << 5);
             out.push(flags);
             if let Some(fill) = clean.fill_color {
                 write_f32(out, fill.r);
@@ -1262,6 +1613,7 @@ fn read_shapes_and_rich_text_extension(
                 _ => ShapeLineStyle::Solid,
             };
             let has_pts = (flags & 0b1000) != 0;
+            let is_highlighter = (flags & 0b10_0000) != 0;
             let fill_color = if has_fill {
                 let red = r.read_f32()?;
                 let green = r.read_f32()?;
@@ -1292,6 +1644,7 @@ fn read_shapes_and_rich_text_extension(
                 let mut updated = slot.as_ref().clone();
                 updated.fill_color = fill_color;
                 updated.line_style = line_style;
+                updated.is_highlighter = is_highlighter;
                 if has_pts {
                     updated.points = points;
                 }
@@ -1976,7 +2329,7 @@ pub fn decode_binary_v2(bytes: &[u8]) -> Result<Document, FormatError> {
         page.strokes = strokes;
         pages.push(page);
     }
-    let ext = read_page_extensions(&mut r, &mut pages)?;
+    let ext = read_page_extensions(&mut r, &mut pages, ExtTagTable::for_file(bytes))?;
 
     let first = &pages[0];
     let mut doc = Document::new(first.width, first.height);

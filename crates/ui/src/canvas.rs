@@ -1346,8 +1346,7 @@ fn handle_pan_and_zoom(app: &mut DrawCraftApp, ui: &mut egui::Ui, resp: &egui::R
     if mid_drag || space_drag || stylus_pan_drag {
         cancel_camera_glide(app);
         let delta = ui.input(|i| i.pointer.delta());
-        app.view.pan[0] += f64::from(delta.x);
-        app.view.pan[1] += f64::from(delta.y);
+        pan_view_by(app, f64::from(delta.x), f64::from(delta.y));
         app.view.pan_dragging = true;
     } else if !ui.input(|i| i.pointer.any_down()) {
         app.view.pan_dragging = false;
@@ -1370,8 +1369,11 @@ fn handle_pan_and_zoom(app: &mut DrawCraftApp, ui: &mut egui::Ui, resp: &egui::R
         if (moved || zoomed) && (resp.hovered() || resp.rect.contains(mt.center_pos)) {
             cancel_camera_glide(app);
             if moved {
-                app.view.pan[0] += f64::from(mt.translation_delta.x);
-                app.view.pan[1] += f64::from(mt.translation_delta.y);
+                pan_view_by(
+                    app,
+                    f64::from(mt.translation_delta.x),
+                    f64::from(mt.translation_delta.y),
+                );
                 xf = page_affine(app);
             }
             if zoomed {
@@ -1394,10 +1396,19 @@ fn handle_pan_and_zoom(app: &mut DrawCraftApp, ui: &mut egui::Ui, resp: &egui::R
             apply_zoom_around_anchor(app, &mut xf, anchor_pt, factor);
         } else if scroll.length_sq() > 0.01 && !modifiers.ctrl {
             cancel_camera_glide(app);
-            app.view.pan[0] += f64::from(scroll.x);
-            app.view.pan[1] += f64::from(scroll.y);
+            pan_view_by(app, f64::from(scroll.x), f64::from(scroll.y));
         }
     }
+}
+
+/// Largest view movement accepted from one input event, in screen pixels.
+const MAX_PAN_STEP: f64 = 4096.0;
+
+/// Moves the view by an input delta; broken deltas (NaN, huge jumps) cannot lose the page.
+fn pan_view_by(app: &mut DrawCraftApp, dx: f64, dy: f64) {
+    let step = drawcraft_geom::sanitize_delta(dx, dy, MAX_PAN_STEP);
+    app.view.pan[0] += step.x;
+    app.view.pan[1] += step.y;
 }
 
 const MIN_TOUCH_CONTACT_PRESSURE: f32 = 0.02;
@@ -7918,6 +7929,7 @@ fn paint_shape_preview(
         fill_color,
         line_style: app.view.shape_line_style,
         points: Vec::new(),
+        ..Default::default()
     };
     let (auto_contrast, eff_paper_color) = crate::effective_doc_ink_context(app);
     let color = eff_paper_color.resolve_ink_color(
@@ -9015,6 +9027,18 @@ mod tests {
         };
         let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
         out.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn broken_pan_deltas_never_lose_the_page() {
+        let mut app = DrawCraftApp::default();
+        app.view.pan = [10.0, 20.0];
+        pan_view_by(&mut app, f64::NAN, 5.0);
+        assert_eq!(app.view.pan, [10.0, 25.0]);
+        pan_view_by(&mut app, f64::INFINITY, f64::INFINITY);
+        assert_eq!(app.view.pan, [10.0, 25.0]);
+        pan_view_by(&mut app, 1e12, 0.0);
+        assert_eq!(app.view.pan, [10.0 + MAX_PAN_STEP, 25.0]);
     }
 
     fn setup_editor_app(ctx: &egui::Context) -> DrawCraftApp {
@@ -12752,6 +12776,7 @@ mod tests {
                 Point::new(310.0, 210.0),
                 Point::new(190.0, 210.0),
             ],
+            ..Default::default()
         }));
         next.shapes.push(Arc::new(GeometricShape {
             kind: drawcraft_doc::ShapeKind::Rectangle,
@@ -12766,6 +12791,7 @@ mod tests {
             fill_color: Some(drawcraft_color::Color::from_rgba8(245, 225, 195, 180)),
             line_style: drawcraft_doc::ShapeLineStyle::Solid,
             points: Vec::new(),
+            ..Default::default()
         }));
         next.shapes.push(Arc::new(GeometricShape {
             kind: drawcraft_doc::ShapeKind::Line,
@@ -12780,6 +12806,7 @@ mod tests {
             fill_color: None,
             line_style: drawcraft_doc::ShapeLineStyle::Dashed,
             points: Vec::new(),
+            ..Default::default()
         }));
         // Off-screen shape exercises broadphase culling and `rect_contains_rect` pan checks.
         next.shapes.push(Arc::new(GeometricShape {
@@ -12795,6 +12822,7 @@ mod tests {
             fill_color: None,
             line_style: drawcraft_doc::ShapeLineStyle::Solid,
             points: Vec::new(),
+            ..Default::default()
         }));
         next.sync_active_to_pages();
         app.session.doc = Arc::new(next);
@@ -12850,6 +12878,7 @@ mod tests {
                 Point::new(100.0, 100.0),
                 Point::new(0.0, 100.0),
             ],
+            ..Default::default()
         };
         for item in
             std::iter::once(&rounded_rect).chain(app.session.doc.shapes.iter().map(AsRef::as_ref))

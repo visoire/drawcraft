@@ -12,18 +12,28 @@
 
 pub mod client;
 pub mod engine;
+pub mod live;
+pub mod merge;
+pub mod schedule;
 pub mod store;
 pub mod types;
 
 pub use client::SyncHttpClient;
 pub use engine::{
     SyncCycleDriver, build_conflict_preview_if_needed, build_prune_to_local_request,
-    make_conflict_title, outcome_from_full_pull, run_sync_cycle, run_sync_cycle_keep_local,
+    is_payload_too_large, make_conflict_title, outcome_from_full_pull, run_sync_cycle,
+    run_sync_cycle_keep_local,
+};
+pub use live::{LiveWaitBackoff, RemoteWatermark, server_supports_live_wait};
+pub use merge::{
+    DocumentMergeBase, MergeDecision, MergeKind, merge_documents_three_way,
+    strip_conflict_copy_suffix,
 };
 pub use store::{
     account_library_dir, default_device_name, inspect_local_accounts_in_library, load_global_state,
     load_manifest, profile_library_dir, sanitize_account_dir_segment, sanitize_client_id,
     sanitize_profile_nickname, save_global_state, save_manifest, write_bytes_atomic,
+    write_private_bytes_atomic,
 };
 pub use types::{
     ACCOUNTS_DIR, ActiveAccountSession, ActiveWorkspace, ConflictResolutionCopy, EntitySyncStatus,
@@ -116,6 +126,87 @@ mod tests {
         save_manifest(&acct_dir, &manifest).unwrap();
         let loaded_manifest = load_manifest(&acct_dir);
         assert_eq!(loaded_manifest, manifest);
+    }
+
+    /// Builds the manifest a v1.0.0 client wrote after syncing `doc` (scheme-2 hashes, no
+    /// `hash_scheme` field).
+    fn v1_0_0_manifest_for(doc: &Document) -> SyncManifest {
+        let json = serde_json::json!({
+            "schema_version": 2,
+            "owner_id": { "kind": "CloudUser", "id": "u1" },
+            "last_server_cursor": 4,
+            "prefs_version": 1,
+            "notebooks": [{
+                "notebook_id": doc.id,
+                "status": "Synced",
+                "server_version": 3,
+                "last_synced_hash": drawcraft_sync_protocol::canonical_document_hash_v2(doc),
+                "last_synced_body_hash":
+                    drawcraft_sync_protocol::canonical_document_body_hash_v2(doc),
+                "cloud_dirty": false,
+                "last_synced_at_ms": 1,
+            }],
+        });
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn v1_0_0_manifest_of_unchanged_notebook_migrates_to_zero_pending() {
+        use drawcraft_sync_protocol::{HASH_SCHEME, canonical_document_body_hash};
+        let doc = Document {
+            id: "nb-plain".to_string(),
+            title: "Plain".to_string(),
+            ..Default::default()
+        };
+        let mut manifest = v1_0_0_manifest_for(&doc);
+        assert_eq!(manifest.hash_scheme, 2, "missing field means scheme 2");
+        assert_eq!(manifest.pending_changes_count(), 0);
+
+        assert!(manifest.migrate_hash_scheme(&[("nb-plain", &doc)]));
+        assert_eq!(manifest.hash_scheme, HASH_SCHEME);
+        assert_eq!(manifest.pending_changes_count(), 0);
+        let meta = manifest.meta("nb-plain").unwrap();
+        assert_eq!(meta.last_synced_hash, canonical_document_hash(&doc));
+        assert_eq!(
+            meta.last_synced_body_hash,
+            canonical_document_body_hash(&doc)
+        );
+
+        // Marking with the current hash keeps it clean; a second migration is a no-op.
+        manifest.mark_notebook_dirty("nb-plain", &canonical_document_hash(&doc));
+        assert_eq!(manifest.pending_changes_count(), 0);
+        assert!(!manifest.migrate_hash_scheme(&[("nb-plain", &doc)]));
+        assert_eq!(SyncManifest::default().hash_scheme, HASH_SCHEME);
+    }
+
+    #[test]
+    fn v1_0_0_manifest_with_images_or_study_content_uploads_once() {
+        use std::sync::Arc;
+        let mut doc = Document {
+            id: "nb-img".to_string(),
+            ..Default::default()
+        };
+        doc.images
+            .push(Arc::new(drawcraft_doc::PageImage::default()));
+        doc.sync_active_to_pages();
+        let mut manifest = v1_0_0_manifest_for(&doc);
+        assert!(manifest.migrate_hash_scheme(&[("nb-img", &doc)]));
+        assert_eq!(manifest.pending_changes_count(), 1);
+        let meta = manifest.meta("nb-img").unwrap();
+        assert!(meta.cloud_dirty);
+        assert_eq!(meta.status, crate::EntitySyncStatus::PendingPush);
+        assert_eq!(meta.server_version, 3, "base version is kept for the push");
+
+        let mut cards = Document {
+            id: "nb-cards".to_string(),
+            ..Default::default()
+        };
+        cards
+            .flashcards
+            .push(drawcraft_doc::Flashcard::new(1, "q", "a", None, 0));
+        let mut manifest = v1_0_0_manifest_for(&cards);
+        manifest.migrate_hash_scheme(&[("nb-cards", &cards)]);
+        assert_eq!(manifest.pending_changes_count(), 1);
     }
 
     #[test]
@@ -241,6 +332,32 @@ mod tests {
                 .expect("offline edit conflict preview");
         assert!(preview.offline_edits_detected);
         assert_eq!(preview.local_dirty_titles, vec!["Physics".to_string()]);
+    }
+
+    #[test]
+    fn session_file_with_tokens_is_private_and_round_trips() {
+        let dir = temp_dir("private_session");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let mut state = GlobalSyncState::with_defaults("Desk".to_string());
+        state.client_id = "client-1".to_string();
+        save_global_state(&dir.0, &state).unwrap();
+        // Overwriting keeps the file private and leaves no temp files.
+        save_global_state(&dir.0, &state).unwrap();
+        assert_eq!(load_global_state(&dir.0).client_id, "client-1");
+        let path = dir.0.join(crate::GLOBAL_SYNC_FILE);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "session file must be owner-only");
+        }
+        assert!(path.is_file());
+        let names: Vec<String> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        assert_eq!(names, [crate::GLOBAL_SYNC_FILE]);
     }
 
     #[test]

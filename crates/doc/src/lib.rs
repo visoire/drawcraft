@@ -181,6 +181,12 @@ pub struct TextItem {
     /// Span-level rich formatting ranges over `text` UTF-8 byte offsets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spans: Vec<TextSpan>,
+    /// Per-page draw order (`0` = legacy order: the element's position in its list).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub z_order: u64,
+    /// Page-local group membership (`0` = ungrouped).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub group_id: u64,
 }
 
 /// Font families available for page text.
@@ -218,6 +224,8 @@ impl Default for TextItem {
             link_url: None,
             alignment: TextAlignment::Left,
             spans: Vec::new(),
+            z_order: 0,
+            group_id: 0,
         }
     }
 }
@@ -563,6 +571,8 @@ impl TextItem {
             link_url: self.link_url.as_deref().and_then(sanitize_link_url),
             alignment: self.alignment,
             spans,
+            z_order: self.z_order,
+            group_id: self.group_id,
         }
     }
 
@@ -1475,6 +1485,15 @@ pub struct GeometricShape {
     /// Vertices in page coordinates for `ShapeKind::Polygon` prior to `angle_degrees` rotation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<Point>,
+    /// Drawn as a translucent highlighter (below ink, multiplied) instead of a solid outline.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_highlighter: bool,
+    /// Per-page draw order (`0` = legacy order: the element's position in its list).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub z_order: u64,
+    /// Page-local group membership (`0` = ungrouped).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub group_id: u64,
 }
 
 impl Default for GeometricShape {
@@ -1492,6 +1511,9 @@ impl Default for GeometricShape {
             fill_color: None,
             line_style: ShapeLineStyle::Solid,
             points: Vec::new(),
+            is_highlighter: false,
+            z_order: 0,
+            group_id: 0,
         }
     }
 }
@@ -1559,6 +1581,9 @@ impl GeometricShape {
             fill_color: self.fill_color.map(|c| c.sanitized()).filter(|c| c.a > 0.0),
             line_style: self.line_style,
             points,
+            is_highlighter: self.is_highlighter,
+            z_order: self.z_order,
+            group_id: self.group_id,
         }
     }
 
@@ -1766,6 +1791,19 @@ pub const MAX_IMAGE_PNG_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PAGE_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum stored pixel dimension (width or height) for a placed page image.
 pub const MAX_IMAGE_PIXEL_DIM: u32 = 4096;
+/// Maximum SVG markup size for a single placed vector image (16 MiB).
+pub const MAX_IMAGE_SVG_BYTES: usize = 16 * 1024 * 1024;
+
+/// `serde` helper: skip zero layer values so older files stay byte-identical.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+/// `serde` helper: skip empty byte payloads.
+fn arc_bytes_is_empty(bytes: &Arc<Vec<u8>>) -> bool {
+    bytes.is_empty()
+}
 
 /// Encodes arbitrary bytes into standard Base64 without line breaks.
 pub fn base64_encode_bytes(bytes: &[u8]) -> String {
@@ -2022,6 +2060,20 @@ pub struct PageImage {
     pub pixel_height: u32,
     #[serde(with = "arc_base64_bytes")]
     pub png_bytes: Arc<Vec<u8>>,
+    /// Original SVG markup when the image was inserted as a vector graphic. `png_bytes`
+    /// then holds a rendered preview so every renderer and older reader can still show it.
+    #[serde(
+        default,
+        skip_serializing_if = "arc_bytes_is_empty",
+        with = "arc_base64_bytes"
+    )]
+    pub svg_bytes: Arc<Vec<u8>>,
+    /// Per-page draw order (`0` = legacy order: the element's position in its list).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub z_order: u64,
+    /// Page-local group membership (`0` = ungrouped).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub group_id: u64,
 }
 
 impl Default for PageImage {
@@ -2035,12 +2087,27 @@ impl Default for PageImage {
             pixel_width: 1,
             pixel_height: 1,
             png_bytes: Arc::new(Vec::new()),
+            svg_bytes: Arc::new(Vec::new()),
+            z_order: 0,
+            group_id: 0,
         }
     }
 }
 
 impl PageImage {
-    /// Clamps coordinates, dimensions, rotation, and PNG payload bounds.
+    /// `true` when this image keeps vector SVG markup.
+    #[must_use]
+    pub fn is_svg(&self) -> bool {
+        !self.svg_bytes.is_empty()
+    }
+
+    /// Combined stored payload size (`png_bytes` plus `svg_bytes`).
+    #[must_use]
+    pub fn payload_byte_len(&self) -> usize {
+        self.png_bytes.len().saturating_add(self.svg_bytes.len())
+    }
+
+    /// Clamps coordinates, dimensions, rotation, and PNG/SVG payload bounds.
     pub fn sanitized(&self) -> Self {
         let clean_pos = |value: f64| {
             if value.is_finite() {
@@ -2073,6 +2140,13 @@ impl PageImage {
             } else {
                 Arc::clone(&self.png_bytes)
             },
+            svg_bytes: if self.svg_bytes.len() > MAX_IMAGE_SVG_BYTES {
+                Arc::new(Vec::new())
+            } else {
+                Arc::clone(&self.svg_bytes)
+            },
+            z_order: self.z_order,
+            group_id: self.group_id,
         }
     }
 
@@ -4014,6 +4088,10 @@ struct InkStrokeWire {
     smoothed_points: Arc<Vec<StrokeSample>>,
     #[serde(default)]
     bounds: Option<Rect>,
+    #[serde(default)]
+    z_order: u64,
+    #[serde(default)]
+    group_id: u64,
 }
 
 /// One committed ink stroke in a DrawCraft page.
@@ -4026,6 +4104,12 @@ pub struct InkStroke {
     pub smoothed_points: Arc<Vec<StrokeSample>>,
     #[serde(skip_serializing)]
     pub bounds: Rect,
+    /// Per-page draw order (`0` = legacy order: the stroke's position in its list).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub z_order: u64,
+    /// Page-local group membership (`0` = ungrouped).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub group_id: u64,
 }
 
 impl<'de> Deserialize<'de> for InkStroke {
@@ -4044,6 +4128,8 @@ impl<'de> Deserialize<'de> for InkStroke {
             raw_points: wire.raw_points,
             smoothed_points: wire.smoothed_points,
             bounds,
+            z_order: wire.z_order,
+            group_id: wire.group_id,
         })
     }
 }
@@ -4063,7 +4149,17 @@ impl InkStroke {
             raw_points: Arc::new(raw_points),
             smoothed_points: Arc::new(smoothed_points),
             bounds,
+            z_order: 0,
+            group_id: 0,
         }
+    }
+
+    /// Returns this stroke with the layer values (`z_order`, `group_id`) of `other`.
+    #[must_use]
+    pub fn with_layer_of(mut self, other: &Self) -> Self {
+        self.z_order = other.z_order;
+        self.group_id = other.group_id;
+        self
     }
 
     /// Returns a copy with sanitized pen settings and finite point coordinates.
@@ -4111,6 +4207,7 @@ impl InkStroke {
             clean_pts(self.raw_points.as_slice()),
             clean_pts(self.smoothed_points.as_slice()),
         )
+        .with_layer_of(self)
     }
 }
 
@@ -6912,6 +7009,233 @@ impl PaperColor {
     }
 }
 
+/// One batch of a page's back-to-front paint order, produced by [`page_paint_steps`].
+///
+/// Indices point into the page's own `images`, `strokes`, `shapes` and `texts` lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PagePaintStep {
+    /// Images, lowest layer, in draw order.
+    Images(Vec<usize>),
+    /// Consecutive highlighter strokes (multiply blend, below all ink).
+    Highlighters(Vec<usize>),
+    /// A shape marked as highlighter (multiply blend, below all ink).
+    HighlighterShape(usize),
+    /// Consecutive ink strokes in the foreground layer.
+    InkRun(Vec<usize>),
+    /// A regular shape in the foreground layer.
+    Shape(usize),
+    /// A text box in the foreground layer.
+    Text(usize),
+}
+
+/// Sort key for one element inside its layer. Elements without an explicit `z_order` keep the
+/// 1.0 order (by kind, then by list position) and sit below every explicitly ordered element.
+type PaintRank = (u8, u64, u8, usize);
+
+fn paint_rank(z_order: u64, kind_tie: u8, index: usize) -> PaintRank {
+    if z_order == 0 {
+        (0, 0, kind_tie, index)
+    } else {
+        (1, z_order, kind_tie, index)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ForegroundKind {
+    Ink,
+    Text,
+    Shape,
+}
+
+/// Orders a page's elements back to front: images, then highlighters (strokes drawn with the
+/// highlighter pen and highlighter shapes), then ink, text and shapes. Inside each layer an
+/// explicit `z_order` wins; without one the 1.0 order is kept (ink below text below shapes).
+pub fn page_paint_steps<St, Sh, Tx, Im>(
+    strokes: &[St],
+    shapes: &[Sh],
+    texts: &[Tx],
+    images: &[Im],
+) -> Vec<PagePaintStep>
+where
+    St: std::borrow::Borrow<InkStroke>,
+    Sh: std::borrow::Borrow<GeometricShape>,
+    Tx: std::borrow::Borrow<TextItem>,
+    Im: std::borrow::Borrow<PageImage>,
+{
+    let mut steps = Vec::new();
+    if !images.is_empty() {
+        let mut ranked: Vec<_> = images
+            .iter()
+            .enumerate()
+            .map(|(idx, im)| (paint_rank(im.borrow().z_order, 0, idx), idx))
+            .collect();
+        ranked.sort_unstable_by_key(|entry| entry.0);
+        steps.push(PagePaintStep::Images(
+            ranked.into_iter().map(|(_, idx)| idx).collect(),
+        ));
+    }
+
+    let mut highlighters: Vec<(PaintRank, bool, usize)> = Vec::new();
+    let mut foreground: Vec<(PaintRank, ForegroundKind, usize)> =
+        Vec::with_capacity(strokes.len() + shapes.len() + texts.len());
+    for (idx, stroke) in strokes.iter().enumerate() {
+        let stroke = stroke.borrow();
+        if stroke.pen.kind == PenKind::Highlighter {
+            highlighters.push((paint_rank(stroke.z_order, 0, idx), false, idx));
+        } else {
+            foreground.push((paint_rank(stroke.z_order, 0, idx), ForegroundKind::Ink, idx));
+        }
+    }
+    for (idx, shape) in shapes.iter().enumerate() {
+        let shape = shape.borrow();
+        if shape.is_highlighter {
+            highlighters.push((paint_rank(shape.z_order, 1, idx), true, idx));
+        } else {
+            foreground.push((
+                paint_rank(shape.z_order, 2, idx),
+                ForegroundKind::Shape,
+                idx,
+            ));
+        }
+    }
+    for (idx, text) in texts.iter().enumerate() {
+        foreground.push((
+            paint_rank(text.borrow().z_order, 1, idx),
+            ForegroundKind::Text,
+            idx,
+        ));
+    }
+
+    highlighters.sort_unstable_by_key(|entry| entry.0);
+    let mut run = Vec::new();
+    for (_, is_shape, idx) in highlighters {
+        if is_shape {
+            if !run.is_empty() {
+                steps.push(PagePaintStep::Highlighters(std::mem::take(&mut run)));
+            }
+            steps.push(PagePaintStep::HighlighterShape(idx));
+        } else {
+            run.push(idx);
+        }
+    }
+    if !run.is_empty() {
+        steps.push(PagePaintStep::Highlighters(run));
+    }
+
+    foreground.sort_unstable_by_key(|entry| entry.0);
+    let mut run = Vec::new();
+    for (_, kind, idx) in foreground {
+        match kind {
+            ForegroundKind::Ink => run.push(idx),
+            ForegroundKind::Text | ForegroundKind::Shape => {
+                if !run.is_empty() {
+                    steps.push(PagePaintStep::InkRun(std::mem::take(&mut run)));
+                }
+                steps.push(match kind {
+                    ForegroundKind::Text => PagePaintStep::Text(idx),
+                    _ => PagePaintStep::Shape(idx),
+                });
+            }
+        }
+    }
+    if !run.is_empty() {
+        steps.push(PagePaintStep::InkRun(run));
+    }
+    steps
+}
+
+#[cfg(test)]
+mod paint_order_tests {
+    use super::*;
+
+    fn stroke(kind: PenKind, z_order: u64) -> InkStroke {
+        let pen = PenSettings {
+            kind,
+            ..PenSettings::default()
+        };
+        let mut s = InkStroke::new(StrokeId(1), pen, Vec::new(), Vec::new());
+        s.z_order = z_order;
+        s
+    }
+
+    fn shape(is_highlighter: bool, z_order: u64) -> GeometricShape {
+        GeometricShape {
+            is_highlighter,
+            z_order,
+            ..GeometricShape::default()
+        }
+    }
+
+    #[test]
+    fn without_draw_order_the_1_0_layering_is_kept_and_highlighters_go_below_ink() {
+        let strokes = vec![
+            stroke(PenKind::BallPen, 0),
+            stroke(PenKind::Highlighter, 0),
+            stroke(PenKind::BallPen, 0),
+        ];
+        let shapes = vec![shape(false, 0)];
+        let texts = vec![TextItem::default()];
+        let images = vec![PageImage::default(), PageImage::default()];
+        let steps = page_paint_steps(&strokes, &shapes, &texts, &images);
+        assert_eq!(
+            steps,
+            vec![
+                PagePaintStep::Images(vec![0, 1]),
+                PagePaintStep::Highlighters(vec![1]),
+                PagePaintStep::InkRun(vec![0, 2]),
+                PagePaintStep::Text(0),
+                PagePaintStep::Shape(0),
+            ]
+        );
+    }
+
+    #[test]
+    fn explicit_draw_order_interleaves_kinds_but_never_lifts_highlighters_over_ink() {
+        let strokes = vec![
+            stroke(PenKind::BallPen, 3),
+            stroke(PenKind::Highlighter, 9),
+            stroke(PenKind::BallPen, 1),
+        ];
+        let shapes = vec![shape(false, 2), shape(true, 8)];
+        let texts = vec![TextItem {
+            z_order: 4,
+            ..TextItem::default()
+        }];
+        let images = vec![
+            PageImage {
+                z_order: 2,
+                ..PageImage::default()
+            },
+            PageImage {
+                z_order: 1,
+                ..PageImage::default()
+            },
+        ];
+        let steps = page_paint_steps(&strokes, &shapes, &texts, &images);
+        assert_eq!(
+            steps,
+            vec![
+                PagePaintStep::Images(vec![1, 0]),
+                PagePaintStep::HighlighterShape(1),
+                PagePaintStep::Highlighters(vec![1]),
+                PagePaintStep::InkRun(vec![2]),
+                PagePaintStep::Shape(0),
+                PagePaintStep::InkRun(vec![0]),
+                PagePaintStep::Text(0),
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_page_has_no_steps() {
+        let none: [InkStroke; 0] = [];
+        let no_shapes: [GeometricShape; 0] = [];
+        let no_texts: [TextItem; 0] = [];
+        let no_images: [PageImage; 0] = [];
+        assert!(page_paint_steps(&none, &no_shapes, &no_texts, &no_images).is_empty());
+    }
+}
+
 #[cfg(test)]
 mod theme_contrast_tests {
     use super::*;
@@ -6955,6 +7279,79 @@ mod theme_contrast_tests {
 pub const MAX_STYLE_FAVORITES: usize = 8;
 pub const MAX_SAVED_ELEMENTS: usize = 48;
 pub const MAX_ELEMENT_NAME_LEN: usize = 48;
+/// Sticker folders kept, counting parents.
+pub const MAX_STICKER_FOLDERS: usize = 128;
+/// Nesting depth of a sticker folder path.
+pub const MAX_STICKER_FOLDER_DEPTH: usize = 6;
+/// Characters per sticker folder name.
+pub const MAX_STICKER_FOLDER_NAME_LEN: usize = 48;
+
+/// Cleans a sticker folder path: segments are trimmed, control characters and empty segments
+/// dropped, each segment capped in length, depth capped. `None` for the top level.
+#[must_use]
+pub fn normalize_sticker_folder(raw: &str) -> Option<String> {
+    let segments: Vec<String> = raw
+        .split(['/', '\\'])
+        .map(|seg| {
+            seg.chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+                .trim()
+                .chars()
+                .take(MAX_STICKER_FOLDER_NAME_LEN)
+                .collect::<String>()
+                .trim()
+                .to_string()
+        })
+        .filter(|seg| !seg.is_empty() && seg != "." && seg != "..")
+        .take(MAX_STICKER_FOLDER_DEPTH)
+        .collect();
+    (!segments.is_empty()).then(|| segments.join("/"))
+}
+
+/// Normalizes the explicit sticker folder list together with the folders the elements use:
+/// adds missing parents, merges names that differ only in case (the first spelling wins, and
+/// elements are moved to it), sorts, and caps the count. Elements whose folder does not fit
+/// under the cap move to the top level.
+pub fn normalize_sticker_folders_and_elements(
+    folders: &[String],
+    elements: &mut [SavedElement],
+) -> Vec<String> {
+    let mut by_key: BTreeMap<String, String> = BTreeMap::new();
+    let add = |path: &str, by_key: &mut BTreeMap<String, String>| -> Option<String> {
+        let clean = normalize_sticker_folder(path)?;
+        let mut canonical = String::new();
+        for seg in clean.split('/') {
+            let candidate = if canonical.is_empty() {
+                seg.to_string()
+            } else {
+                format!("{canonical}/{seg}")
+            };
+            let key = candidate.to_lowercase();
+            if let Some(existing) = by_key.get(&key) {
+                canonical = existing.clone();
+            } else if by_key.len() < MAX_STICKER_FOLDERS {
+                by_key.insert(key, candidate.clone());
+                canonical = candidate;
+            } else {
+                return None;
+            }
+        }
+        Some(canonical)
+    };
+    for folder in folders {
+        let _ = add(folder, &mut by_key);
+    }
+    for element in elements.iter_mut() {
+        element.folder_path = element
+            .folder_path
+            .as_deref()
+            .and_then(|path| add(path, &mut by_key));
+    }
+    let mut out: Vec<String> = by_key.into_values().collect();
+    out.sort_by_key(|p| p.to_lowercase());
+    out
+}
 pub const MAX_ELEMENT_STROKES: usize = 128;
 pub const MAX_ELEMENT_SHAPES: usize = 64;
 pub const MAX_ELEMENT_TEXTS: usize = 16;
@@ -7015,6 +7412,9 @@ pub struct SavedElement {
     pub texts: Vec<TextItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<PageImage>,
+    /// Sticker folder (`Parent/Child`), `None` for the top level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_path: Option<String>,
 }
 
 impl Default for SavedElement {
@@ -7029,6 +7429,7 @@ impl Default for SavedElement {
             shapes: Vec::new(),
             texts: Vec::new(),
             images: Vec::new(),
+            folder_path: None,
         }
     }
 }
@@ -7049,6 +7450,7 @@ fn png_ihdr_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 fn builtin_image_sticker(id: &str, name: &str, size: f64, png_bytes: &[u8]) -> SavedElement {
     let (pixel_width, pixel_height) = png_ihdr_dimensions(png_bytes).unwrap_or((320, 320));
     SavedElement {
+        folder_path: None,
         id: id.to_string(),
         name: name.to_string(),
         built_in: true,
@@ -7066,6 +7468,7 @@ fn builtin_image_sticker(id: &str, name: &str, size: f64, png_bytes: &[u8]) -> S
             pixel_width,
             pixel_height,
             png_bytes: Arc::new(png_bytes.to_vec()),
+            ..Default::default()
         }],
     }
 }
@@ -7118,6 +7521,10 @@ impl SavedElement {
             shapes,
             texts,
             images,
+            folder_path: self
+                .folder_path
+                .as_deref()
+                .and_then(normalize_sticker_folder),
         })
     }
 
@@ -7495,6 +7902,18 @@ pub struct UserStudioConfig {
     /// Invert PDF page lightness for dark reading.
     #[serde(default, skip_serializing_if = "is_false")]
     pub pdf_dark_mode: bool,
+    /// Sticker folders, including empty ones (`Parent/Child`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sticker_folders: Vec<String>,
+    /// Take theme, UI scale and contrast from other devices when preferences sync (on by default).
+    pub sync_appearance: bool,
+    /// Take palettes, pen sizes, presets, favorites and stylus buttons from other devices (on by default).
+    pub sync_toolbar: bool,
+    /// A quick back-and-forth scribble over ink erases that ink instead of drawing (off by default).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub scribble_to_erase: bool,
+    /// Holding the pen still at the end of a stroke turns it into a clean shape (on by default).
+    pub draw_and_hold: bool,
 }
 
 impl Default for UserStudioConfig {
@@ -7526,11 +7945,45 @@ impl Default for UserStudioConfig {
             left_handed: false,
             finger_drawing: false,
             pdf_dark_mode: false,
+            scribble_to_erase: false,
+            draw_and_hold: true,
+            sticker_folders: Vec::new(),
+            sync_appearance: true,
+            sync_toolbar: true,
         }
     }
 }
 
 impl UserStudioConfig {
+    /// Preferences that arrived from another device, as this device applies them: its own
+    /// sync choices stay, and with appearance or toolbar sync turned off its own values for
+    /// those stay too.
+    #[must_use]
+    pub fn adopt_remote(&self, remote: &Self) -> Self {
+        let mut out = remote.clone();
+        out.sync_appearance = self.sync_appearance;
+        out.sync_toolbar = self.sync_toolbar;
+        if !self.sync_appearance {
+            out.theme = self.theme;
+            out.auto_contrast_with_theme = self.auto_contrast_with_theme;
+            out.ui_scale = self.ui_scale;
+        }
+        if !self.sync_toolbar {
+            out.pen_sizes = self.pen_sizes;
+            out.ink_palette.clone_from(&self.ink_palette);
+            out.highlighter_palette
+                .clone_from(&self.highlighter_palette);
+            out.wildcard_ink = self.wildcard_ink;
+            out.wildcard_highlighter = self.wildcard_highlighter;
+            out.palette_presets.clone_from(&self.palette_presets);
+            out.active_palette_id.clone_from(&self.active_palette_id);
+            out.custom_presets.clone_from(&self.custom_presets);
+            out.style_favorites.clone_from(&self.style_favorites);
+            out.stylus_buttons = self.stylus_buttons;
+        }
+        out
+    }
+
     pub const DEFAULT_PEN_SIZES: [f32; 5] = [2.2, 2.2, 2.2, 14.0, 2.8];
     pub const DEFAULT_UI_SCALE: f32 = 1.0;
     pub const MIN_UI_SCALE: f32 = 0.5;
@@ -8076,7 +8529,9 @@ impl UserStudioConfig {
         }
 
         let style_favorites = sanitize_style_favorites(&self.style_favorites);
-        let saved_elements = sanitize_saved_elements(&self.saved_elements);
+        let mut saved_elements = sanitize_saved_elements(&self.saved_elements);
+        let sticker_folders =
+            normalize_sticker_folders_and_elements(&self.sticker_folders, &mut saved_elements);
 
         Self {
             theme: self.theme,
@@ -8105,6 +8560,11 @@ impl UserStudioConfig {
             left_handed: self.left_handed,
             finger_drawing: self.finger_drawing,
             pdf_dark_mode: self.pdf_dark_mode,
+            scribble_to_erase: self.scribble_to_erase,
+            draw_and_hold: self.draw_and_hold,
+            sticker_folders,
+            sync_appearance: self.sync_appearance,
+            sync_toolbar: self.sync_toolbar,
         }
     }
 }
@@ -8140,7 +8600,10 @@ fn sanitize_style_favorites(raw: &[StyleFavorite]) -> Vec<StyleFavorite> {
     out
 }
 
-fn sanitize_saved_elements(raw: &[SavedElement]) -> Vec<SavedElement> {
+/// Cleans user elements: invalid ones are dropped, ids made unique, at most
+/// [`MAX_SAVED_ELEMENTS`] kept, none marked built-in.
+#[must_use]
+pub fn sanitize_saved_elements(raw: &[SavedElement]) -> Vec<SavedElement> {
     let mut used = std::collections::HashSet::new();
     let mut seq = 1usize;
     let mut out = Vec::with_capacity(raw.len().min(MAX_SAVED_ELEMENTS));
@@ -8492,6 +8955,7 @@ mod tests {
             pixel_width: 0,
             pixel_height: 99999,
             png_bytes: Arc::new(vec![137, 80, 78, 71, 13, 10, 26, 10]),
+            ..Default::default()
         };
         let clean = dirty.sanitized();
         assert_eq!(clean.x, 0.0);
@@ -8511,6 +8975,7 @@ mod tests {
             pixel_width: 4,
             pixel_height: 2,
             png_bytes: Arc::new(vec![1, 2, 3, 4, 5]),
+            ..Default::default()
         };
         let b = rotated.bounds();
         assert!((b.x - 130.0).abs() < 1e-6);

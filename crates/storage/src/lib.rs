@@ -235,6 +235,47 @@ pub struct FlushReport {
     pub retry: Vec<(StorageKey, Revision, StorageError)>,
 }
 
+/// First delay before retrying a failed persistence write.
+pub const RETRY_INITIAL_DELAY_MS: u32 = 1_000;
+/// Longest delay between retries of a write that keeps failing.
+pub const RETRY_MAX_DELAY_MS: u32 = 32_000;
+
+/// Retry pacing for failed persistence writes: 1 s, doubling to 32 s, back to 1 s after a
+/// successful write. Keeps a full or locked disk from turning into a tight write loop while
+/// a short hiccup still recovers within a second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetryBackoff {
+    next_delay_ms: u32,
+}
+
+impl Default for RetryBackoff {
+    fn default() -> Self {
+        Self {
+            next_delay_ms: RETRY_INITIAL_DELAY_MS,
+        }
+    }
+}
+
+impl RetryBackoff {
+    /// Records a failure and returns how long to wait before the next attempt.
+    pub fn on_failure(&mut self) -> u32 {
+        let delay = self.next_delay_ms;
+        self.next_delay_ms = delay.saturating_mul(2).min(RETRY_MAX_DELAY_MS);
+        delay
+    }
+
+    /// Records a successful write; the next failure waits the initial delay again.
+    pub fn on_success(&mut self) {
+        self.next_delay_ms = RETRY_INITIAL_DELAY_MS;
+    }
+
+    /// Delay the next failure would wait.
+    #[must_use]
+    pub const fn peek_ms(&self) -> u32 {
+        self.next_delay_ms
+    }
+}
+
 /// Memory accounting snapshot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StorageStats {
@@ -694,6 +735,19 @@ impl TierStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_backoff_doubles_from_one_second_caps_and_resets() {
+        let mut b = RetryBackoff::default();
+        let delays: Vec<u32> = (0..8).map(|_| b.on_failure()).collect();
+        assert_eq!(
+            delays,
+            vec![1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 32_000, 32_000]
+        );
+        assert_eq!(b.peek_ms(), RETRY_MAX_DELAY_MS);
+        b.on_success();
+        assert_eq!(b.on_failure(), RETRY_INITIAL_DELAY_MS);
+    }
 
     fn key(name: &str) -> StorageKey {
         StorageKey::new("drawcraft", "nb-1", name).unwrap_or_else(|_| {

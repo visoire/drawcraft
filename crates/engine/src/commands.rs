@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use drawcraft_color::Color;
+use drawcraft_compose::svg;
 use drawcraft_compose::{
     PdfDocumentSummary, PdfError, PdfPageRenderer, RenderedPdfPage, export_notebook_pdf,
     export_notebook_pdf_pages, inspect_pdf, render_document, render_document_svg,
@@ -17,8 +18,8 @@ use drawcraft_doc::{
     InkStroke, LibrarySortBy, LibraryViewMode, MAX_CUSTOM_PRESETS, MAX_CUSTOM_TEMPLATE_IMAGE_BYTES,
     MAX_CUSTOM_TEMPLATE_PDF_BYTES, MAX_CUSTOM_TEMPLATES, MAX_ELEMENT_IMAGES, MAX_ELEMENT_NAME_LEN,
     MAX_ELEMENT_SHAPES, MAX_ELEMENT_STROKES, MAX_ELEMENT_TEXTS, MAX_IMAGE_PNG_BYTES,
-    MAX_LIBRARY_FOLDERS, MAX_LIBRARY_TAG_COLORS, MAX_PAGE_IMAGE_BYTES, MAX_PAGE_IMAGES,
-    MAX_PAGE_SHAPES, MAX_PAGE_TEXT_CHARS, MAX_PAGE_TEXT_ITEMS, MAX_PALETTE_COLORS,
+    MAX_IMAGE_SVG_BYTES, MAX_LIBRARY_FOLDERS, MAX_LIBRARY_TAG_COLORS, MAX_PAGE_IMAGE_BYTES,
+    MAX_PAGE_IMAGES, MAX_PAGE_SHAPES, MAX_PAGE_TEXT_CHARS, MAX_PAGE_TEXT_ITEMS, MAX_PALETTE_COLORS,
     MAX_PALETTE_PRESETS, MAX_POLYGON_VERTICES, MAX_SAVED_ELEMENTS, MAX_STYLE_FAVORITES,
     MAX_TEXT_CHARS, NotebookCover, NotebookPage, NotebookPreset, PageImage, PageOrientation,
     PageResolutionPreset, PageSelectionClipboard, PaletteTarget, PaperColor, PaperTemplate,
@@ -26,18 +27,19 @@ use drawcraft_doc::{
     SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizationPreset, StabilizerMode,
     StrokeId, StrokeSample, StyleFavorite, StylusButtonAction, StylusButtonConfig, TextAlignment,
     TextFont, TextItem, TextSpan, UiTheme, base64_decode_bytes_unbounded,
-    base64_decode_bytes_with_limit, folder_path_suffix, sanitize_folder_path,
-    sanitize_library_folders, sanitize_link_url, sanitize_notebook_tag, sanitize_notebook_tags,
-    sanitize_notebook_title, sanitize_palette_name, sanitize_pdf_name, sanitize_preset_description,
-    sanitize_preset_id, sanitize_preset_name, sanitize_template_id,
+    base64_decode_bytes_with_limit, folder_path_suffix, normalize_sticker_folder,
+    sanitize_folder_path, sanitize_library_folders, sanitize_link_url, sanitize_notebook_tag,
+    sanitize_notebook_tags, sanitize_notebook_title, sanitize_palette_name, sanitize_pdf_name,
+    sanitize_preset_description, sanitize_preset_id, sanitize_preset_name, sanitize_template_id,
 };
 use drawcraft_format::{
     PackagedTrashEntry, WorkspacePackage, load_document, load_document_bytes, load_package_bytes,
     save_document, save_document_bytes, save_package_bytes,
 };
 use drawcraft_geom::Point;
-use drawcraft_paint::eraser::erase_along_path_filtered;
+use drawcraft_paint::eraser::erase_strokes_and_highlighter_shapes;
 use drawcraft_paint::recognize_drawn_shape;
+use drawcraft_paint::{Scribble, evaluate_scribble_erase};
 use image::ImageDecoder;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -287,6 +289,11 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Update the position, size, or rotation of a placed page image",
     },
     CommandSpec {
+        id: "image.insertSvg",
+        label: "Insert Vector Image",
+        description: "Check SVG markup and place it as a vector image on the active page",
+    },
+    CommandSpec {
         id: "selection.transform",
         label: "Transform Selection",
         description: "Move, rotate, or resize selected page objects",
@@ -304,7 +311,22 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "stroke.erase",
         label: "Erase Strokes",
-        description: "Run Stroke or Precision eraser along a point path",
+        description: "Run Stroke or Precision eraser along a point path; highlighter shapes are erased too",
+    },
+    CommandSpec {
+        id: "stroke.scribbleErase",
+        label: "Scribble Erase",
+        description: "Treat a pen path as a scribble and erase the ink it covers without drawing it",
+    },
+    CommandSpec {
+        id: "pen.setScribbleToErase",
+        label: "Scribble to Erase",
+        description: "Turn on or off erasing ink by scribbling quickly over it with a pen",
+    },
+    CommandSpec {
+        id: "pen.setDrawAndHold",
+        label: "Draw and Hold",
+        description: "Turn on or off turning a held stroke into a clean shape",
     },
     CommandSpec {
         id: "edit.undo",
@@ -437,6 +459,16 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Duplicate any selected objects in place with a clean offset",
     },
     CommandSpec {
+        id: "selection.group",
+        label: "Group",
+        description: "Group the selected objects so they select and move together",
+    },
+    CommandSpec {
+        id: "selection.ungroup",
+        label: "Ungroup",
+        description: "Split every group touched by the selection back into single objects",
+    },
+    CommandSpec {
         id: "element.save",
         label: "Save Element / Sticker",
         description: "Save selected strokes, shapes, text, and images as a reusable sticker or element",
@@ -450,6 +482,46 @@ const COMMANDS: &[CommandSpec] = &[
         id: "element.delete",
         label: "Delete Saved Element",
         description: "Remove a user-saved sticker or element from the library",
+    },
+    CommandSpec {
+        id: "element.rename",
+        label: "Rename Sticker",
+        description: "Give a user-saved sticker a new name",
+    },
+    CommandSpec {
+        id: "element.setFolder",
+        label: "Move Sticker to Folder",
+        description: "Put a user-saved sticker into a sticker folder, or back to the top level",
+    },
+    CommandSpec {
+        id: "element.folderCreate",
+        label: "New Sticker Folder",
+        description: "Create a sticker folder; parent folders are created too",
+    },
+    CommandSpec {
+        id: "element.folderRename",
+        label: "Rename Sticker Folder",
+        description: "Rename or move a sticker folder together with its subfolders and stickers",
+    },
+    CommandSpec {
+        id: "element.folderDelete",
+        label: "Delete Sticker Folder",
+        description: "Delete a sticker folder; its stickers move up a level unless they are deleted too",
+    },
+    CommandSpec {
+        id: "element.exportPack",
+        label: "Export Sticker Pack",
+        description: "Write user stickers and their folders to a .dcraftstickers file",
+    },
+    CommandSpec {
+        id: "element.importPack",
+        label: "Import Sticker Pack",
+        description: "Add the stickers and folders of a sticker pack, skipping ones already in the library",
+    },
+    CommandSpec {
+        id: "sync.setPreferenceSync",
+        label: "Preference Sync Options",
+        description: "Choose whether this device takes appearance and toolbar settings from other devices",
     },
     CommandSpec {
         id: "styleFavorite.save",
@@ -525,6 +597,11 @@ const COMMANDS: &[CommandSpec] = &[
         id: "profile.delete",
         label: "Delete Local Profile",
         description: "Remove a non-last local profile from this device",
+    },
+    CommandSpec {
+        id: "profile.forgetServerAccount",
+        label: "Forget Synced Account on This Device",
+        description: "Sign out and delete this device's copy of the synced account; warns first when unsynced changes would be lost (server data is kept)",
     },
     CommandSpec {
         id: "studyTape.add",
@@ -706,6 +783,20 @@ struct InsertImageParams {
     height: Option<f64>,
     #[serde(default)]
     angle_degrees: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct InsertSvgParams {
+    /// SVG markup as text; alternatively `bytes` / `base64_bytes` (also `.svgz`).
+    #[serde(default)]
+    svg: Option<String>,
+    #[serde(flatten)]
+    image: InsertImageParams,
+}
+
+#[derive(Deserialize)]
+struct GroupSelectionParams {
+    targets: Vec<TransformTarget>,
 }
 
 #[derive(Deserialize)]
@@ -1200,6 +1291,12 @@ struct SaveOrExportParams {
     #[serde(default)]
     pages: Option<Vec<usize>>,
     in_memory: Option<bool>,
+    /// Export scope: `all`, `current`, `range` (`from`..=`to`, 0-based) or `list` (`pages`).
+    scope: Option<String>,
+    from: Option<usize>,
+    to: Option<usize>,
+    /// Write one file per page (`<name>-<page>.<ext>`).
+    split: Option<bool>,
 }
 
 /// Target placement when importing a PDF file.
@@ -1253,15 +1350,21 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "shape.update" => cmd_shape_update(session, id, params),
         "image.insert" => cmd_image_insert(session, id, params),
         "image.update" => cmd_image_update(session, id, params),
+        "image.insertSvg" => cmd_image_insert_svg(session, id, params),
         "selection.transform" => cmd_transform_selection(session, id, params),
         "selection.update" => cmd_update_selection(session, id, params),
         "selection.delete" => cmd_delete_selection(session, id, params),
         "stroke.erase" => cmd_stroke_erase(session, id, params),
+        "stroke.scribbleErase" => cmd_stroke_scribble_erase(session, id, params),
+        "pen.setScribbleToErase" => cmd_pen_toggle(session, id, params, PenToggle::ScribbleToErase),
+        "pen.setDrawAndHold" => cmd_pen_toggle(session, id, params, PenToggle::DrawAndHold),
         "stroke.recognizeShape" => cmd_stroke_recognize_shape(session, id, params),
         "text.toggleCheckbox" => cmd_text_toggle_checkbox(session, id, params),
         "selection.copy" => cmd_selection_copy(session, id, params),
         "selection.paste" => cmd_selection_paste(session, id, params),
         "selection.duplicate" => cmd_selection_duplicate(session, id, params),
+        "selection.group" => cmd_selection_group(session, id, params),
+        "selection.ungroup" => cmd_selection_ungroup(session, id, params),
         "edit.undo" => cmd_undo(session),
         "edit.redo" => cmd_redo(session),
         "page.clear" => cmd_page_clear(session),
@@ -1324,6 +1427,14 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "element.save" => cmd_element_save(session, id, params),
         "element.place" => cmd_element_place(session, id, params),
         "element.delete" => cmd_element_delete(session, id, params),
+        "element.rename" => crate::stickers::cmd_rename(session, id, params),
+        "element.setFolder" => crate::stickers::cmd_set_folder(session, id, params),
+        "element.folderCreate" => crate::stickers::cmd_folder_create(session, id, params),
+        "element.folderRename" => crate::stickers::cmd_folder_rename(session, id, params),
+        "element.folderDelete" => crate::stickers::cmd_folder_delete(session, id, params),
+        "element.exportPack" => crate::stickers::cmd_export_pack(session, id, params),
+        "element.importPack" => crate::stickers::cmd_import_pack(session, id, params),
+        "sync.setPreferenceSync" => crate::stickers::cmd_preference_sync(session, id, params),
         "styleFavorite.save" => cmd_style_favorite_save(session, id, params),
         "styleFavorite.apply" => cmd_style_favorite_apply(session, id, params),
         "styleFavorite.delete" => cmd_style_favorite_delete(session, id, params),
@@ -1339,6 +1450,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "profile.rename" => cmd_profile_rename(session, id, params),
         "profile.switch" => cmd_profile_switch(session, id, params),
         "profile.delete" => cmd_profile_delete(session, id, params),
+        "profile.forgetServerAccount" => cmd_profile_forget_server_account(session, id, params),
         "studyTape.add" => crate::study::cmd_tape_add(session, id, params),
         "studyTape.reveal" => crate::study::cmd_tape_reveal(session, id, params),
         "studyTape.remove" => crate::study::cmd_tape_remove(session, id, params),
@@ -1354,10 +1466,16 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
             || id.starts_with("preset.")
             || id == "element.save"
             || id == "element.delete"
+            || id == "element.rename"
+            || id == "element.setFolder"
+            || id.starts_with("element.folder")
+            || id == "element.importPack"
             || id == "styleFavorite.save"
             || id == "styleFavorite.delete"
             || id == "theme.set"
             || id == "prefs.setStudy"
+            || id == "pen.setScribbleToErase"
+            || id == "pen.setDrawAndHold"
             || id == "stylus.setButtons"
             || id.starts_with("library.")
             || id.starts_with("template.")
@@ -1381,6 +1499,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
                     | "profile.rename"
                     | "profile.switch"
                     | "profile.delete"
+                    | "profile.forgetServerAccount"
                     | "sync.signOut"
                     | "sync.transferNotebook"
                     | "sync.migrateLocalAccount"
@@ -1476,6 +1595,7 @@ fn cmd_text_insert(session: &mut Session, id: &str, params: &Value) -> Result<Va
         link_url,
         alignment: p.alignment.unwrap_or_default(),
         spans: p.spans.unwrap_or_default(),
+        ..Default::default()
     }
     .sanitized();
     if item.text.trim().is_empty() {
@@ -1712,6 +1832,7 @@ fn cmd_shape_insert(session: &mut Session, id: &str, params: &Value) -> Result<V
         fill_color: p.fill_color,
         line_style: p.line_style.unwrap_or_default(),
         points,
+        ..Default::default()
     }
     .sanitized();
 
@@ -1979,15 +2100,7 @@ fn cmd_image_insert(session: &mut Session, id: &str, params: &Value) -> Result<V
     }
     let raw_bytes = extract_image_raw_bytes(id, &p)?;
     let (px_w, px_h, png_bytes) = decode_and_normalize_image(id, &raw_bytes)?;
-    let used_bytes: usize = session
-        .doc
-        .images
-        .iter()
-        .map(|img| img.png_bytes.len())
-        .sum();
-    if used_bytes.saturating_add(png_bytes.len()) > MAX_PAGE_IMAGE_BYTES {
-        return Err(invalid(id, "active page total image payload limit reached"));
-    }
+    ensure_page_image_budget(session, id, png_bytes.len())?;
     let (x, y, width, height) = resolve_image_placement(&session.doc, px_w, px_h, &p, id)?;
     let image = PageImage {
         x,
@@ -1998,20 +2111,292 @@ fn cmd_image_insert(session: &mut Session, id: &str, params: &Value) -> Result<V
         pixel_width: px_w,
         pixel_height: px_h,
         png_bytes: Arc::new(png_bytes),
+        ..Default::default()
     }
     .sanitized();
+    Ok(commit_new_image(session, image, "Insert Image"))
+}
 
+/// Refuses an image that would push the active page past [`MAX_PAGE_IMAGE_BYTES`] (PNG and SVG
+/// payloads together).
+fn ensure_page_image_budget(
+    session: &Session,
+    id: &str,
+    new_bytes: usize,
+) -> Result<(), EngineError> {
+    let used_bytes: usize = session
+        .doc
+        .images
+        .iter()
+        .map(|img| img.payload_byte_len())
+        .sum();
+    if used_bytes.saturating_add(new_bytes) > MAX_PAGE_IMAGE_BYTES {
+        return Err(invalid(id, "active page total image payload limit reached"));
+    }
+    Ok(())
+}
+
+fn commit_new_image(session: &mut Session, image: PageImage, label: &str) -> Value {
     let before = Arc::clone(&session.doc);
     let mut next = (*session.doc).clone();
     next.images.push(Arc::new(image));
     next.sync_active_to_pages();
     let image_count = next.images.len();
     let image_index = image_count.saturating_sub(1);
-    session.history.record("Insert Image", before);
+    session.history.record(label, before);
     session.doc = Arc::new(next);
     session.mark_active_dirty();
     session.bump_revision();
-    Ok(json!({ "imageIndex": image_index, "imageCount": image_count }))
+    json!({ "imageIndex": image_index, "imageCount": image_count })
+}
+
+/// Longest side of the PNG preview stored next to the SVG markup.
+const SVG_PREVIEW_MAX_DIM: u32 = 1024;
+
+fn cmd_image_insert_svg(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: InsertSvgParams = parse_params(id, params)?;
+    if session.doc.images.len() >= MAX_PAGE_IMAGES {
+        return Err(invalid(id, "active page image limit reached"));
+    }
+    let raw_bytes = match p.svg {
+        Some(text) => text.into_bytes(),
+        None => extract_image_raw_bytes(id, &p.image)?,
+    };
+    let info = svg::normalize_and_validate_svg(&raw_bytes, MAX_IMAGE_SVG_BYTES)
+        .map_err(|e| invalid(id, e.to_string()))?;
+    let (px_w, px_h) = svg::svg_preview_size(
+        info.intrinsic_width,
+        info.intrinsic_height,
+        SVG_PREVIEW_MAX_DIM,
+    );
+    let rgba = svg::render_svg_to_rgba_unmultiplied(&info.svg_bytes, px_w, px_h)
+        .ok_or_else(|| invalid(id, "SVG could not be rendered"))?;
+    let png_bytes = drawcraft_raster::png_encode(px_w, px_h, &rgba)
+        .map_err(|e| invalid(id, format!("failed to encode PNG preview: {e}")))?;
+    ensure_page_image_budget(
+        session,
+        id,
+        png_bytes.len().saturating_add(info.svg_bytes.len()),
+    )?;
+    let natural = |v: f64| v.round().clamp(1.0, 8192.0) as u32;
+    let (x, y, width, height) = resolve_image_placement(
+        &session.doc,
+        natural(info.intrinsic_width),
+        natural(info.intrinsic_height),
+        &p.image,
+        id,
+    )?;
+    let image = PageImage {
+        x,
+        y,
+        width,
+        height,
+        angle_degrees: p.image.angle_degrees.unwrap_or(0.0),
+        pixel_width: px_w,
+        pixel_height: px_h,
+        png_bytes: Arc::new(png_bytes),
+        svg_bytes: Arc::new(info.svg_bytes),
+        ..Default::default()
+    }
+    .sanitized();
+    Ok(commit_new_image(session, image, "Insert Vector Image"))
+}
+
+/// Active-page list indices of a validated selection.
+#[derive(Default)]
+struct SelectedIndices {
+    strokes: Vec<usize>,
+    texts: Vec<usize>,
+    shapes: Vec<usize>,
+    images: Vec<usize>,
+}
+
+/// Validates `targets` against the active page (no duplicates, every object exists).
+fn select_targets(
+    doc: &Document,
+    id: &str,
+    targets: &[TransformTarget],
+    min: usize,
+) -> Result<SelectedIndices, EngineError> {
+    if targets.len() < min || targets.len() > 8192 {
+        return Err(invalid(
+            id,
+            format!("selection must contain between {min} and 8192 objects"),
+        ));
+    }
+    let stroke_indexes: HashMap<_, _> = doc
+        .strokes
+        .iter()
+        .enumerate()
+        .map(|(index, stroke)| (stroke.id, index))
+        .collect();
+    let mut seen = HashSet::with_capacity(targets.len());
+    let mut out = SelectedIndices::default();
+    for &target in targets {
+        if !seen.insert(target) {
+            return Err(invalid(id, "selection contains a duplicate object"));
+        }
+        let (list, index, len) = match target {
+            TransformTarget::Stroke { id: sid } => match stroke_indexes.get(&sid) {
+                Some(&index) => (&mut out.strokes, index, doc.strokes.len()),
+                None => (&mut out.strokes, usize::MAX, 0),
+            },
+            TransformTarget::Text { index } => (&mut out.texts, index, doc.texts.len()),
+            TransformTarget::Shape { index } => (&mut out.shapes, index, doc.shapes.len()),
+            TransformTarget::Image { index } => (&mut out.images, index, doc.images.len()),
+        };
+        if index >= len {
+            return Err(invalid(
+                id,
+                "a selected object no longer exists on the active page",
+            ));
+        }
+        list.push(index);
+    }
+    Ok(out)
+}
+
+/// Applies `f(group_id)` to every element of the active page and returns how many changed.
+fn map_group_ids(
+    doc: &mut Document,
+    sel: Option<&SelectedIndices>,
+    f: impl Fn(u64) -> u64,
+) -> usize {
+    fn apply<T: Clone>(
+        items: &mut [Arc<T>],
+        only: Option<&[usize]>,
+        get: impl Fn(&T) -> u64,
+        set: impl Fn(&mut T, u64),
+        f: &impl Fn(u64) -> u64,
+    ) -> usize {
+        let mut changed = 0;
+        let mut update = |item: &mut Arc<T>| {
+            let next = f(get(item));
+            if next != get(item) {
+                set(Arc::make_mut(item), next);
+                changed += 1;
+            }
+        };
+        match only {
+            // Selected indices only (validated and unique), never a scan per element.
+            Some(indices) => {
+                for &index in indices {
+                    if let Some(item) = items.get_mut(index) {
+                        update(item);
+                    }
+                }
+            }
+            None => items.iter_mut().for_each(update),
+        }
+        changed
+    }
+    apply(
+        &mut doc.strokes,
+        sel.map(|s| s.strokes.as_slice()),
+        |s| s.group_id,
+        |s, g| s.group_id = g,
+        &f,
+    ) + apply(
+        &mut doc.texts,
+        sel.map(|s| s.texts.as_slice()),
+        |t| t.group_id,
+        |t, g| t.group_id = g,
+        &f,
+    ) + apply(
+        &mut doc.shapes,
+        sel.map(|s| s.shapes.as_slice()),
+        |s| s.group_id,
+        |s, g| s.group_id = g,
+        &f,
+    ) + apply(
+        &mut doc.images,
+        sel.map(|s| s.images.as_slice()),
+        |im| im.group_id,
+        |im, g| im.group_id = g,
+        &f,
+    )
+}
+
+fn max_group_id(doc: &Document) -> u64 {
+    let strokes = doc.strokes.iter().map(|s| s.group_id);
+    let texts = doc.texts.iter().map(|t| t.group_id);
+    let shapes = doc.shapes.iter().map(|s| s.group_id);
+    let images = doc.images.iter().map(|im| im.group_id);
+    strokes
+        .chain(texts)
+        .chain(shapes)
+        .chain(images)
+        .max()
+        .unwrap_or(0)
+}
+
+fn commit_group_change(session: &mut Session, next: Document, label: &str) {
+    let before = Arc::clone(&session.doc);
+    let mut next = next;
+    next.sync_active_to_pages();
+    session.history.record(label, before);
+    session.doc = Arc::new(next);
+    session.mark_active_dirty();
+    session.bump_revision();
+}
+
+fn cmd_selection_group(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: GroupSelectionParams = parse_params(id, params)?;
+    let sel = select_targets(&session.doc, id, &p.targets, 2)?;
+    let group_id = max_group_id(&session.doc).saturating_add(1);
+    if group_id == u64::MAX {
+        return Err(invalid(id, "no free group id on the active page"));
+    }
+    let mut next = (*session.doc).clone();
+    map_group_ids(&mut next, Some(&sel), |_| group_id);
+    commit_group_change(session, next, "Group");
+    Ok(json!({ "groupId": group_id, "count": p.targets.len() }))
+}
+
+fn cmd_selection_ungroup(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: GroupSelectionParams = parse_params(id, params)?;
+    let sel = select_targets(&session.doc, id, &p.targets, 1)?;
+    let doc = &session.doc;
+    let groups: HashSet<u64> = sel
+        .strokes
+        .iter()
+        .filter_map(|&i| doc.strokes.get(i).map(|s| s.group_id))
+        .chain(
+            sel.texts
+                .iter()
+                .filter_map(|&i| doc.texts.get(i).map(|t| t.group_id)),
+        )
+        .chain(
+            sel.shapes
+                .iter()
+                .filter_map(|&i| doc.shapes.get(i).map(|s| s.group_id)),
+        )
+        .chain(
+            sel.images
+                .iter()
+                .filter_map(|&i| doc.images.get(i).map(|im| im.group_id)),
+        )
+        .filter(|&g| g != 0)
+        .collect();
+    if groups.is_empty() {
+        return Ok(json!({ "ungroupedCount": 0 }));
+    }
+    let mut next = (*session.doc).clone();
+    let changed = map_group_ids(&mut next, None, |g| if groups.contains(&g) { 0 } else { g });
+    commit_group_change(session, next, "Ungroup");
+    Ok(json!({ "ungroupedCount": changed }))
 }
 
 fn cmd_image_update(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
@@ -2535,15 +2920,17 @@ fn cmd_stroke_erase(session: &mut Session, id: &str, params: &Value) -> Result<V
         .unwrap_or(session.eraser_highlighter_only);
     let before = Arc::clone(&session.doc);
     let mut next = (*session.doc).clone();
-    let (updated, changed) = erase_along_path_filtered(
+    let (strokes, shapes, changed) = erase_strokes_and_highlighter_shapes(
         &next.strokes,
+        &next.shapes,
         &clean_path,
         mode,
         highlighter_only,
         &mut next.next_stroke_id,
     );
     if changed {
-        next.strokes = updated;
+        next.strokes = strokes;
+        next.shapes = shapes;
         next.sync_active_to_pages();
         session.history.record("Erase", before);
         session.doc = Arc::new(next);
@@ -2551,6 +2938,85 @@ fn cmd_stroke_erase(session: &mut Session, id: &str, params: &Value) -> Result<V
         session.bump_revision();
     }
     Ok(json!({ "changed": changed, "strokeCount": session.doc.strokes.len() }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScribbleEraseParams {
+    points: Vec<StrokeSample>,
+    /// Pen width in page pixels; defaults to the active pen.
+    pen_size: Option<f32>,
+    /// Canvas zoom the scribble was drawn at; defaults to the session zoom.
+    zoom: Option<f64>,
+}
+
+fn cmd_stroke_scribble_erase(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: ScribbleEraseParams = parse_params(id, params)?;
+    if p.points.is_empty() {
+        return Err(invalid(id, "points must not be empty"));
+    }
+    if p.points.len() > MAX_COMMAND_POINTS {
+        return Err(invalid(id, "points exceed maximum stroke sample cap"));
+    }
+    if !p.points.iter().all(|s| s.x.is_finite() && s.y.is_finite()) {
+        return Err(invalid(id, "points contain non-finite coordinates"));
+    }
+    let pen_size = p.pen_size.unwrap_or_else(|| session.active_pen().size);
+    let zoom = p.zoom.unwrap_or_else(|| f64::from(session.zoom));
+    if !(pen_size.is_finite() && pen_size > 0.0 && zoom.is_finite() && zoom > 0.0) {
+        return Err(invalid(id, "pen_size and zoom must be finite and positive"));
+    }
+    let samples: Vec<StrokeSample> = p.points.into_iter().map(StrokeSample::sanitized).collect();
+    let plan = evaluate_scribble_erase(
+        &Scribble {
+            samples: &samples,
+            // The explicit command always reads the path as ink, whatever pen is active.
+            pen_kind: PenKind::FountainPen,
+            pen_size,
+            zoom,
+        },
+        &session.doc.strokes,
+        &session.doc.shapes,
+    );
+    let (strokes, shapes) = session.erase_scribble_targets(&plan).unwrap_or((0, 0));
+    Ok(json!({
+        "erased": strokes + shapes > 0,
+        "erasedStrokes": strokes,
+        "erasedShapes": shapes,
+    }))
+}
+
+#[derive(Clone, Copy)]
+enum PenToggle {
+    ScribbleToErase,
+    DrawAndHold,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PenToggleParams {
+    enabled: bool,
+}
+
+fn cmd_pen_toggle(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+    toggle: PenToggle,
+) -> Result<Value, EngineError> {
+    let p: PenToggleParams = parse_params(id, params)?;
+    let slot = match toggle {
+        PenToggle::ScribbleToErase => &mut session.prefs.scribble_to_erase,
+        PenToggle::DrawAndHold => &mut session.prefs.draw_and_hold,
+    };
+    *slot = p.enabled;
+    let _ = session.save_prefs();
+    session.bump_revision();
+    Ok(json!({ "enabled": p.enabled }))
 }
 
 fn cmd_undo(session: &mut Session) -> Result<Value, EngineError> {
@@ -2734,7 +3200,7 @@ fn sanitize_io_path(id: &str, raw: &str) -> Result<PathBuf, EngineError> {
     Ok(path.to_path_buf())
 }
 
-fn write_export_bytes(
+pub(crate) fn write_export_bytes(
     id: &str,
     path_opt: Option<&str>,
     bytes: &[u8],
@@ -3913,7 +4379,7 @@ fn cmd_library_set_view_prefs(
     }))
 }
 
-fn extract_binary_payload(
+pub(crate) fn extract_binary_payload(
     id: &str,
     path: Option<&str>,
     bytes: Option<&[u8]>,
@@ -5057,13 +5523,133 @@ fn resolve_page_snapshot(
         .ok_or_else(|| invalid(id, "page index out of bounds"))
 }
 
+/// Resolves which pages an export covers. Without `scope`, PDF exports take `pages` or every
+/// page and image exports take `page` or the active page, as in 1.0.
+fn export_page_selection(
+    session: &Session,
+    id: &str,
+    p: &SaveOrExportParams,
+    whole_notebook_by_default: bool,
+) -> Result<Vec<usize>, EngineError> {
+    let count = session.doc.page_count().max(1);
+    let active = session.doc.active_page_index();
+    match p.scope.as_deref() {
+        None if whole_notebook_by_default => match p.pages.as_deref() {
+            Some(raw) => validate_page_selection_ordered(id, raw, count),
+            None => Ok((0..count).collect()),
+        },
+        None => {
+            let idx = p.page.unwrap_or(active);
+            if idx >= count {
+                return Err(invalid(id, "page index out of bounds"));
+            }
+            Ok(vec![idx])
+        }
+        Some("all") => Ok((0..count).collect()),
+        Some("current") => Ok(vec![active]),
+        Some("range") => {
+            let (Some(from), Some(to)) = (p.from, p.to) else {
+                return Err(invalid(id, "scope `range` needs `from` and `to`"));
+            };
+            if from > to || to >= count {
+                return Err(invalid(
+                    id,
+                    format!("range {from}..={to} is outside the notebook's {count} pages"),
+                ));
+            }
+            Ok((from..=to).collect())
+        }
+        Some("list") => {
+            validate_page_selection_ordered(id, p.pages.as_deref().unwrap_or(&[]), count)
+        }
+        Some(other) => Err(invalid(
+            id,
+            format!("unknown scope `{other}`; use all, current, range or list"),
+        )),
+    }
+}
+
+/// `notes.pdf` + page 4 of 120 -> `notes-004.pdf`.
+fn split_export_path(
+    id: &str,
+    base: Option<&str>,
+    page: usize,
+    page_count: usize,
+) -> Result<String, EngineError> {
+    let raw = base.ok_or_else(|| invalid(id, "provide output `path` or set `in_memory: true`"))?;
+    let path = Path::new(raw.trim());
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| invalid(id, "file path must include a valid file name"))?;
+    let width = page_count.max(1).to_string().len();
+    let name = match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) => format!("{stem}-{:0width$}.{ext}", page + 1),
+        None => format!("{stem}-{:0width$}", page + 1),
+    };
+    Ok(path.with_file_name(name).to_string_lossy().into_owned())
+}
+
+/// Writes one file per page (or only measures them with `in_memory`).
+fn export_split(
+    session: &mut Session,
+    id: &str,
+    p: &SaveOrExportParams,
+    pages: &[usize],
+    format: &str,
+    render: impl Fn(&Session, usize) -> Result<Vec<u8>, EngineError>,
+) -> Result<Value, EngineError> {
+    let page_count = session.doc.page_count().max(1);
+    let mut files = Vec::with_capacity(pages.len());
+    let mut total = 0usize;
+    for &page in pages {
+        let bytes = render(session, page)?;
+        total += bytes.len();
+        if p.in_memory == Some(true) {
+            files.push(json!({ "page": page, "bytes": bytes.len() }));
+        } else {
+            let path = split_export_path(id, p.path.as_deref(), page, page_count)?;
+            let written = write_export_bytes(id, Some(&path), &bytes)?;
+            files.push(json!({ "page": page, "path": written, "bytes": bytes.len() }));
+        }
+    }
+    session.last_export_status = Some(format!("Exported {} {format} files.", files.len()));
+    Ok(json!({ "files": files, "pageCount": pages.len(), "bytes": total }))
+}
+
+fn render_page_png(session: &Session, id: &str, page: usize) -> Result<Vec<u8>, EngineError> {
+    let page_doc = resolve_page_snapshot(session, id, Some(page))?;
+    render_document(&page_doc, None)
+        .encode_png()
+        .map_err(|err| invalid(id, format!("PNG encoding failed: {err}")))
+}
+
+fn single_page_or_split(
+    id: &str,
+    p: &SaveOrExportParams,
+    pages: &[usize],
+    format: &str,
+) -> Result<(), EngineError> {
+    if pages.len() > 1 && p.split != Some(true) {
+        return Err(invalid(
+            id,
+            format!("a {format} file holds one page; set `split: true` to write one file per page"),
+        ));
+    }
+    Ok(())
+}
+
 fn cmd_export_png(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: SaveOrExportParams = parse_optional_params(id, params)?;
-    let page_doc = resolve_page_snapshot(session, id, p.page)?;
-    let surface = render_document(&page_doc, None);
-    let png = surface
-        .encode_png()
-        .map_err(|err| invalid(id, format!("PNG encoding failed: {err}")))?;
+    let pages = export_page_selection(session, id, &p, false)?;
+    single_page_or_split(id, &p, &pages, "PNG")?;
+    if p.split == Some(true) {
+        return export_split(session, id, &p, &pages, "PNG", |s, page| {
+            render_page_png(s, id, page)
+        });
+    }
+    let png = render_page_png(session, id, pages.first().copied().unwrap_or(0))?;
     if p.in_memory == Some(true) {
         session.last_export_status = Some(format!("Rendered PNG ({} bytes).", png.len()));
         return Ok(json!({ "bytes": png.len(), "pageCount": 1 }));
@@ -5075,7 +5661,15 @@ fn cmd_export_png(session: &mut Session, id: &str, params: &Value) -> Result<Val
 
 fn cmd_export_svg(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: SaveOrExportParams = parse_optional_params(id, params)?;
-    let page_doc = resolve_page_snapshot(session, id, p.page)?;
+    let pages = export_page_selection(session, id, &p, false)?;
+    single_page_or_split(id, &p, &pages, "SVG")?;
+    if p.split == Some(true) {
+        return export_split(session, id, &p, &pages, "SVG", |s, page| {
+            let page_doc = resolve_page_snapshot(s, id, Some(page))?;
+            Ok(render_document_svg(&page_doc).into_bytes())
+        });
+    }
+    let page_doc = resolve_page_snapshot(session, id, pages.first().copied())?;
     let svg = render_document_svg(&page_doc);
     if p.in_memory == Some(true) {
         session.last_export_status = Some(format!("Rendered SVG ({} bytes).", svg.len()));
@@ -5088,16 +5682,14 @@ fn cmd_export_svg(session: &mut Session, id: &str, params: &Value) -> Result<Val
 
 fn cmd_export_pdf(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: SaveOrExportParams = parse_optional_params(id, params)?;
-    let (pdf, page_count) = match p.pages {
-        Some(ref raw_pages) => {
-            let ordered = validate_page_selection_ordered(id, raw_pages, session.doc.page_count())?;
-            (
-                export_notebook_pdf_pages(&session.doc, &ordered),
-                ordered.len(),
-            )
-        }
-        None => (export_notebook_pdf(&session.doc), session.doc.page_count()),
-    };
+    let pages = export_page_selection(session, id, &p, true)?;
+    if p.split == Some(true) {
+        return export_split(session, id, &p, &pages, "PDF", |s, page| {
+            Ok(export_notebook_pdf_pages(&s.doc, &[page]))
+        });
+    }
+    let pdf = export_notebook_pdf_pages(&session.doc, &pages);
+    let page_count = pages.len();
     if p.in_memory == Some(true) {
         session.last_export_status = Some(format!(
             "Generated {page_count}-page PDF ({} bytes).",
@@ -6067,6 +6659,12 @@ fn cmd_sync_status(session: &Session) -> Result<Value, EngineError> {
         "cloudPendingChanges": session.cloud_pending_changes_count(),
         "lastSyncAtMs": summary.last_sync_at_ms,
         "lastError": summary.last_error,
+        "blockedTooLarge": session
+            .blocked_too_large_notebooks()
+            .into_iter()
+            .map(|(id, title)| json!({ "notebookId": id, "title": title }))
+            .collect::<Vec<_>>(),
+        "pendingSyncBytes": session.pending_sync_bytes_estimate(),
     }))
 }
 
@@ -6312,6 +6910,46 @@ fn cmd_profile_delete(
         .delete_local_profile(&p.profile_id)
         .map_err(|reason| invalid(id, reason))?;
     Ok(json!({ "deletedProfileId": p.profile_id }))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ForgetServerAccountParams {
+    /// Discard unsynced changes when there are any.
+    confirm: bool,
+}
+
+fn cmd_profile_forget_server_account(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: ForgetServerAccountParams = if params.is_null() {
+        ForgetServerAccountParams::default()
+    } else {
+        parse_params(id, params)?
+    };
+    match session
+        .forget_server_account(p.confirm)
+        .map_err(|reason| invalid(id, reason))?
+    {
+        crate::ForgetAccountOutcome::NeedsConfirmation { pending_changes } => Ok(json!({
+            "forgotten": false,
+            "pendingChanges": pending_changes,
+            "warning": format!(
+                "{pending_changes} change(s) have not been uploaded and would be lost. Sync first, or repeat with confirm=true."
+            ),
+        })),
+        crate::ForgetAccountOutcome::Forgotten {
+            user_id,
+            discarded_changes,
+        } => Ok(json!({
+            "forgotten": true,
+            "userId": user_id,
+            "discardedChanges": discarded_changes,
+            "signedIn": session.is_signed_in(),
+        })),
+    }
 }
 
 #[derive(Deserialize)]
@@ -6896,6 +7534,9 @@ fn cmd_selection_duplicate(
 struct SaveElementParams {
     name: String,
     targets: Vec<TransformTarget>,
+    /// Sticker folder to save into (`Parent/Child`); top level when missing.
+    #[serde(default)]
+    folder: Option<String>,
 }
 
 fn cmd_element_save(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
@@ -6951,11 +7592,13 @@ fn cmd_element_save(session: &mut Session, id: &str, params: &Value) -> Result<V
         shapes: bundle.shapes,
         texts: bundle.texts,
         images: bundle.images,
+        folder_path: p.folder.as_deref().and_then(normalize_sticker_folder),
     };
     let Some(clean_el) = candidate.sanitized() else {
         return Err(invalid(id, "saved element cannot be empty"));
     };
     session.prefs.saved_elements.push(clean_el.clone());
+    session.prefs = session.prefs.sanitized();
     let _ = session.save_prefs();
     session.bump_revision();
 

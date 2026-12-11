@@ -25,6 +25,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("drawcraft-web", 6),
     ("drawcraft", 6),
     ("drawcraft-cli", 6),
+    ("drawcraft-server", 6),
 ];
 
 /// Explicitly permitted `(dependent, dependency)` pairs inside one layer.
@@ -48,6 +49,10 @@ const BANNED_BELOW_L6: &[&str] = &[
     "js-sys",
     "wasm-bindgen",
 ];
+
+/// Server runtime crates that must not appear below `L6` (the core stays free of HTTP
+/// servers, async runtimes and server storage).
+const SERVER_ONLY_DEPS: &[&str] = &["axum", "tokio", "redb", "argon2", "env_logger"];
 
 /// A workspace package and its direct dependencies.
 #[derive(Debug, Clone)]
@@ -92,6 +97,11 @@ pub fn check(packages: &[Package]) -> Vec<String> {
             } else if pkg_layer < 6 && BANNED_BELOW_L6.contains(&dep.name.as_str()) {
                 violations.push(format!(
                     "{} (L{pkg_layer}): UI/browser dependency `{}` is only allowed in L6",
+                    pkg.name, dep.name
+                ));
+            } else if pkg_layer < 6 && SERVER_ONLY_DEPS.contains(&dep.name.as_str()) {
+                violations.push(format!(
+                    "{} (L{pkg_layer}): server dependency `{}` is only allowed in L6",
                     pkg.name, dep.name
                 ));
             }
@@ -245,6 +255,24 @@ mod tests {
         assert_eq!(check(&below).len(), 1);
         let at_l6 = [pkg("drawcraft-ui", &[("egui", false)])];
         assert!(check(&at_l6).is_empty());
+    }
+
+    #[test]
+    fn server_crates_are_banned_below_l6_but_allowed_in_the_server() {
+        let below = [pkg("drawcraft-sync", &[("tokio", false), ("redb", false)])];
+        let v = check(&below);
+        assert_eq!(v.len(), 2);
+        assert!(v[0].contains("server dependency"));
+        let server = [pkg(
+            "drawcraft-server",
+            &[
+                ("axum", false),
+                ("tokio", false),
+                ("drawcraft-sync", true),
+                ("drawcraft-sync-protocol", true),
+            ],
+        )];
+        assert!(check(&server).is_empty());
     }
 
     #[test]

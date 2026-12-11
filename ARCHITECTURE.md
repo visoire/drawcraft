@@ -36,10 +36,10 @@ DrawCraft is built as a **single portable Pure-Rust Core (`L0–L5`)** surrounde
          │                                            │
          ▼ (Phase 2 — Optional)                       ▼ (Phase 4 — Optional)
 ┌───────────────────────────┐            ┌──────────────────────────────────┐
-│ Backend: drawcraft-server│            │ AI / Research / Agent Layer      │
+│ Backend: drawcraft-server │            │ AI / Research / Agent Layer      │
 │ Self-hosted Rust (axum +  │            │ Hybrid FTS+Vector Index,         │
-│ redb/SQLite/Postgres),    │            │ Grounded Citations, Local/BYO    │
-│ Multi-Account Delta Sync  │            │ LLMs, TTS Audio Overviews,       │
+│ redb), headless binary,   │            │ Grounded Citations, Local/BYO    │
+│ Multi-Account Sync + Wait │            │ LLMs, TTS Audio Overviews,       │
 │ (Zero Cloud Lock-In)      │            │ MCP Server/Client & A2A Protocol │
 └───────────────────────────┘            └──────────────────────────────────┘
 ```
@@ -56,9 +56,9 @@ Enforced automatically by `cargo xtask layers`:
 | **L1** | `drawcraft-doc` | Pure serializable domain model: `Library`, `Folder`, `Notebook`, `Page` (paginated sizes + infinite whiteboard flag, paper template, protected PDF background ref), `Layer`, `Stroke` (`Arc<[StrokeSample]>` for cheap clone/undo), `TextBox`, `ImageItem`, `ShapeItem`, `StudyTapeItem`, `FlashcardItem`, `AudioMarker`, and schema version (`schema_version`). No I/O, no UI. |
 | **L2** | `drawcraft-ops`, `drawcraft-paint`, `drawcraft-sync-protocol` | Document-bound Undo/Redo command deltas (survives page-canvas recycling); Ink simulation (fountain, ball, brush, pencil, highlighter, stroke/partial/highlighter-only eraser), 4 stabilization presets (`ArithmeticBuffer10`, `ModeledSpring`, `CurvedCubicSpline`, `SimpleDirect` + 1€ adaptive filter), kinematic tip prediction, Draw & Hold shape snapping; wire-level sync delta types. |
 | **L3** | `drawcraft-format`, `drawcraft-compose` | `.dcraft` package codec (one folder/package per notebook: `manifest.json` + per-page files + assets; atomic write changed pages first, manifest last; unreadable files quarantined as `.corrupt` rather than overwritten); `.dcraftpkg` full library backup; `.pdf`/`.png`/`.svg` export. `drawcraft-compose`: deterministic CPU reference compositor, Pure-Rust PDF rendering (`hayro`), and **visible-page ±1 virtualization** so 500+ page textbooks stay within tight tablet memory caps. |
-| **L4** | `drawcraft-storage`, `drawcraft-sync` | Portable tiered storage model inspired by public web-runtime storage guidance: hot LRU mirror + async persistence queue with two-step revision-tied flush acknowledgments (`accepted` vs `persisted`) and explicit memory budget caps; offline-first delta sync client. |
+| **L4** | `drawcraft-storage`, `drawcraft-sync` | Portable tiered storage model inspired by public web-runtime storage guidance: hot LRU mirror + async persistence queue with two-step revision-tied flush acknowledgments (`accepted` vs `persisted`) and explicit memory budget caps; offline-first sync client with deterministic three-way notebook merge (`merge.rs`: page, element and text-line level; conflict copy only for edits to the same element) and long-poll live sync. |
 | **L5** | `drawcraft-engine` | Headless `Session`, central `CommandRegistry` (typed JSON-serializable commands with validation and structured errors), query/projection APIs, and permission checks (`can()`). Every UI action, CLI script, sync replay, MCP tool, or A2A task dispatches here. |
-| **L6** | `drawcraft-ui`, `drawcraft-ffi`, `apps/*` | Thin UI shells (`egui`/`wgpu` for Desktop & Web/WASM) and narrow FFI bridge (`drawcraft-ffi`, Phase 2) for native iPadOS (SwiftUI/PencilKit/Metal) & Android (Kotlin/Stylus). Zero business logic in `L6`. |
+| **L6** | `drawcraft-ui`, `drawcraft-ffi`, `apps/*` | Thin UI shells (`egui`/`wgpu` for Desktop & Web/WASM) and narrow FFI bridge (`drawcraft-ffi`, Phase 2) for native iPadOS (SwiftUI/PencilKit/Metal) & Android (Kotlin/Stylus). Zero business logic in `L6`. `apps/drawcraft-server` is an L6 app too: it reuses `doc`, `format`, `sync-protocol` and `sync`, and is the only place where the server runtime crates (`axum`, `tokio`, `redb`, `argon2`, `env_logger`) may appear; `cargo xtask layers` rejects them below L6. |
 
 ---
 
@@ -96,9 +96,10 @@ Phase 1 delivers a **production-grade WebAssembly PWA (`apps/drawcraft-web`)** d
 ### Frontend vs. Backend Separation
 - **Offline-first by default:** DrawCraft requires **zero backend** to run on Web, Desktop, or Tablet.
 - **Optional Self-Hosted Sync Backend (Phase 2 — `apps/drawcraft-server`):**
-  - Pure Rust (`axum` + `redb`/SQLite/Postgres), deployable as a single binary, system-tray app, or Docker container.
-  - Design goals: single schema contract shared with clients, cursor pagination, workspace/account row isolation, optimistic zero-spinner client reads, zero-config quickstart.
-  - Exposes a versioned HTTP/WebSocket sync & storage gateway (`read_range`, `stat`, delta push/pull) so large attachments stream by byte range.
+  - Pure Rust (`axum` + `redb`), one headless binary with offline admin commands (no tray app).
+  - One schema contract shared with clients (`drawcraft-sync-protocol`), per-account cursor, optimistic versioning, account isolation in every key. The server recomputes all content hashes itself and stores notebooks in the binary `.dcraft` form.
+  - Versioned HTTP JSON API (`/api/v1/...`): push/pull, long-poll `sync/wait` for live sync, capability list in `health`. Merging happens on clients; the server keeps the last accepted state. See [`docs/SYNC_PROTOCOL.md`](docs/SYNC_PROTOCOL.md).
+  - Planned later: byte-range reads for large attachments (today a notebook travels whole, up to the server's notebook limit).
 
 ### AI, Research, MCP & A2A Layer (Phase 4 — Strictly Decoupled)
 - **Provider-agnostic & local-first:** Trait-based `LlmProvider`, `EmbeddingProvider`, and `TtsProvider` supporting **Ollama**, **llama.cpp**, **LM Studio**, and external OpenAI/Anthropic/Google-compatible APIs (BYO-key, per-task model routing).

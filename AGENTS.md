@@ -35,12 +35,13 @@ Follow [`DESIGN.md`](DESIGN.md): all colors, spacing, radii and type come from t
 Test behavior and invariants, including hostile input (`NaN`, empty, truncated, oversized). Never delete, `#[ignore]` or loosen a test to make CI pass; change a test only when the specified behavior changed, and say so in the changelog.
 
 ## 6. This repository
-Dependencies flow strictly downward (`cargo xtask layers`): L0 `geom` -> `color` -> `raster`, standalone `tablet`; L1 `doc`; L2 `ops`, `paint`, `sync-protocol`; L3 `format`, `compose`; L4 `storage`, `sync`; L5 `engine`; L6 `ui`, `ffi`, apps.
+Dependencies flow strictly downward (`cargo xtask layers`): L0 `geom` -> `color` -> `raster`, standalone `tablet`; L1 `doc`; L2 `ops`, `paint`, `sync-protocol`; L3 `format`, `compose`; L4 `storage`, `sync`; L5 `engine`; L6 `ui`, `ffi`, apps (including the sync server `apps/drawcraft-server`; server runtime crates such as `axum`, `tokio` and `redb` are allowed only there).
 
 Commands:
 - `cargo xtask ci` - `fmt --check`, clippy (native and wasm32, `-D warnings`), `layers`, `panic-hunt`, all tests
 - `cargo xtask web` / `web-build` / `dev` - dev server, release bundle, LAN server for an iPad
 - `cargo xtask branding` - regenerate the app icons
 - `cargo run -p drawcraft-cli -- commands` - list engine commands
+- `cargo run -p drawcraft-server -- --help` - sync server options and admin commands (`status`, `users`, `reset-password`, `delete-user`, `restore-user`, `cleanup-trash`, `migrate`); see `docs/self-hosted-sync-server.md`
 
-Every user-visible change adds a line under `[Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md). Check [`ROADMAP.md`](ROADMAP.md) before starting: later-phase features (sync server, native shells, AI) must not be pulled into the web app.
+Every user-visible change adds a line under `[Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md). Check [`ROADMAP.md`](ROADMAP.md) before starting: later-phase features (native shells, AI) must not be pulled into the web app, and the web app talks to the sync server only through the sync client.

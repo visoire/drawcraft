@@ -12,6 +12,7 @@
 
 pub mod commands;
 pub mod library;
+pub mod stickers;
 pub mod study;
 pub mod sync_state;
 
@@ -27,7 +28,9 @@ pub use drawcraft_format::looks_like_package_bytes;
 /// Tiered storage model (hot LRU, byte caps, revision-bound flush) for UI shells.
 pub use drawcraft_storage as storage;
 pub use library::{TrashedNotebook, default_library_dir};
-pub use sync_state::{AuthWorkspaceMode, LocalMigrationSummary, LocalNotebookEntry};
+pub use sync_state::{
+    AuthWorkspaceMode, ForgetAccountOutcome, LocalMigrationSummary, LocalNotebookEntry,
+};
 
 use std::sync::Arc;
 
@@ -37,13 +40,17 @@ use drawcraft_doc::{
 };
 use drawcraft_geom::Point;
 use drawcraft_ops::History;
-use drawcraft_paint::eraser::erase_along_path_filtered;
+use drawcraft_paint::eraser::erase_strokes_and_highlighter_shapes;
 use drawcraft_paint::spline::{densify_linear, predict_live_tip, resample_centripetal_catmull_rom};
 use drawcraft_paint::stabilizer::StrokeStabilizer;
 use drawcraft_paint::{
-    finalize_smoothed_samples, recognize_drawn_shape, simplify_committed_spine,
-    smooth_stroke_samples,
+    Scribble, ScribbleErasePlan, evaluate_scribble_erase, finalize_smoothed_samples,
+    recognize_drawn_shape, simplify_committed_spine, smooth_stroke_samples, snap_direction_45,
+    straighten_drawn_polyline,
 };
+
+/// Degrees within which a held straight segment snaps to a multiple of 45 degrees.
+const HOLD_SNAP_DEGREES: f64 = 6.0;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -75,7 +82,15 @@ impl Default for ToolKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FinishedLiveDraw {
     Stroke(StrokeId),
-    Shape { index: usize, shape: GeometricShape },
+    Shape {
+        index: usize,
+        shape: GeometricShape,
+    },
+    /// The stroke was a scribble over ink: that ink was erased and nothing was drawn.
+    ScribbleErased {
+        strokes: usize,
+        shapes: usize,
+    },
 }
 
 /// In-progress ink stroke before commit.
@@ -85,6 +100,8 @@ pub struct LiveStroke {
     pub zoom: f32,
     pub straight_line: bool,
     pub straight_line_locked: bool,
+    /// Corners fixed by Draw & Hold; the last one follows the pen until release.
+    pub held_corners: Option<Vec<StrokeSample>>,
     pub recognized_shape: Option<GeometricShape>,
     pub stabilizer: StrokeStabilizer,
     pub raw_points: Vec<StrokeSample>,
@@ -272,6 +289,7 @@ impl Session {
             zoom: self.zoom,
             straight_line,
             straight_line_locked: false,
+            held_corners: None,
             recognized_shape: None,
             stabilizer: stab,
             raw_points: vec![s],
@@ -299,7 +317,9 @@ impl Session {
         if !live.preview_dirty {
             return;
         }
-        if live.straight_line
+        if let Some(corners) = &live.held_corners {
+            live.smoothed_preview = densify_linear(corners, 3.0);
+        } else if live.straight_line
             && let (Some(&first), Some(&last)) = (live.raw_points.first(), live.raw_points.last())
         {
             live.smoothed_preview = densify_linear(&[first, last], 3.0);
@@ -324,6 +344,16 @@ impl Session {
         live.straight_line = straight;
         let s = sample.sanitized();
         live.raw_points.push(s);
+        if let Some(corners) = live.held_corners.as_mut() {
+            move_held_end(corners, s);
+            if refresh_now {
+                live.smoothed_preview = densify_linear(corners, 3.0);
+                live.preview_dirty = false;
+            } else {
+                live.preview_dirty = true;
+            }
+            return;
+        }
         if straight && let Some(&first) = live.raw_points.first() {
             if refresh_now {
                 live.smoothed_preview = densify_linear(&[first, s], 3.0);
@@ -346,6 +376,9 @@ impl Session {
     /// Flushes a clone of the active stabilizer so held endpoints catch up even under buffered smoothing.
     /// Returns `true` if a clean closed shape or arrow was recognized and latched.
     pub fn lock_live_stroke_recognized_shape(&mut self) -> bool {
+        if !self.prefs.draw_and_hold {
+            return false;
+        }
         let Some(live) = self.live_stroke.as_mut() else {
             return false;
         };
@@ -373,12 +406,20 @@ impl Session {
         }
     }
 
-    /// Converts the current live stroke to a line and keeps it straight until release.
+    /// Straightens the held live stroke until release: a stroke made of straight runs keeps its
+    /// corners, anything else becomes one line from start to pen. The moving last segment snaps
+    /// to 45 degree steps.
     pub fn lock_live_stroke_straight(&mut self) -> bool {
+        if !self.prefs.draw_and_hold {
+            return false;
+        }
         let Some(live) = self.live_stroke.as_mut() else {
             return false;
         };
-        if live.recognized_shape.is_some() || live.raw_points.len() < 2 {
+        if live.recognized_shape.is_some()
+            || live.held_corners.is_some()
+            || live.raw_points.len() < 2
+        {
             return false;
         }
         let (Some(&first), Some(&last)) = (live.raw_points.first(), live.raw_points.last()) else {
@@ -387,9 +428,14 @@ impl Session {
         if first.point().distance(last.point()) < 1e-3 {
             return false;
         }
+        let mut corners = straighten_drawn_polyline(&live.raw_points)
+            .filter(|c| c.len() >= 3)
+            .unwrap_or_else(|| vec![first, last]);
+        move_held_end(&mut corners, last);
         live.straight_line = true;
         live.straight_line_locked = true;
-        live.smoothed_preview = densify_linear(&[first, last], 3.0);
+        live.smoothed_preview = densify_linear(&corners, 3.0);
+        live.held_corners = Some(corners);
         live.preview_dirty = false;
         true
     }
@@ -428,7 +474,7 @@ impl Session {
     pub fn finish_live_stroke(&mut self) -> Option<StrokeId> {
         match self.finish_live_stroke_with_shape()? {
             FinishedLiveDraw::Stroke(id) => Some(id),
-            FinishedLiveDraw::Shape { .. } => None,
+            FinishedLiveDraw::Shape { .. } | FinishedLiveDraw::ScribbleErased { .. } => None,
         }
     }
 
@@ -459,7 +505,24 @@ impl Session {
         let straight = live.straight_line_locked
             || live.straight_line
             || self.is_straight_line_active(live.pen.kind);
-        let densified = if straight
+        if self.prefs.scribble_to_erase && !straight {
+            let plan = evaluate_scribble_erase(
+                &Scribble {
+                    samples: &live.raw_points,
+                    pen_kind: live.pen.kind,
+                    pen_size: live.pen.size,
+                    zoom: f64::from(live.zoom),
+                },
+                &self.doc.strokes,
+                &self.doc.shapes,
+            );
+            if let Some((strokes, shapes)) = self.erase_scribble_targets(&plan) {
+                return Some(FinishedLiveDraw::ScribbleErased { strokes, shapes });
+            }
+        }
+        let densified = if let Some(corners) = live.held_corners.as_deref() {
+            densify_linear(corners, 4.0)
+        } else if straight
             && live.raw_points.len() >= 2
             && let (Some(&first), Some(&last)) = (live.raw_points.first(), live.raw_points.last())
         {
@@ -475,6 +538,36 @@ impl Session {
 
         self.commit_stroke(live.pen, live.raw_points, smoothed)
             .map(FinishedLiveDraw::Stroke)
+    }
+
+    /// Removes the strokes and shapes a scribble covers as one undoable edit.
+    /// Returns the erased counts, or `None` when the plan erases nothing.
+    pub fn erase_scribble_targets(&mut self, plan: &ScribbleErasePlan) -> Option<(usize, usize)> {
+        if !plan.has_targets() {
+            return None;
+        }
+        let before = Arc::clone(&self.doc);
+        let mut next = (*self.doc).clone();
+        let stroke_count = next.strokes.len();
+        next.strokes.retain(|s| !plan.strokes.contains(&s.id));
+        let strokes = stroke_count - next.strokes.len();
+        let shape_count = next.shapes.len();
+        let mut index = 0usize;
+        next.shapes.retain(|_| {
+            let keep = !plan.shapes.contains(&index);
+            index += 1;
+            keep
+        });
+        let shapes = shape_count - next.shapes.len();
+        if strokes == 0 && shapes == 0 {
+            return None;
+        }
+        next.sync_active_to_pages();
+        self.history.record("Scribble Erase", before);
+        self.doc = Arc::new(next);
+        self.mark_active_dirty();
+        self.bump_revision();
+        Some((strokes, shapes))
     }
 
     pub fn cancel_live_stroke(&mut self) {
@@ -660,13 +753,14 @@ fn apply_live_eraser_step(session: &mut Session, live: &mut LiveEraser, seg: &[(
     let has_candidate = session.doc.strokes.iter().any(|s| {
         (!live.highlighter_only || s.pen.kind == PenKind::Highlighter)
             && s.bounds.intersects(seg_bounds)
-    });
+    }) || session.doc.shapes.iter().any(|s| s.is_highlighter);
     if !has_candidate {
         return;
     }
     let mut next_id = session.doc.next_stroke_id;
-    let (updated, changed) = erase_along_path_filtered(
+    let (strokes, shapes, changed) = erase_strokes_and_highlighter_shapes(
         &session.doc.strokes,
+        &session.doc.shapes,
         seg,
         live.mode,
         live.highlighter_only,
@@ -675,7 +769,8 @@ fn apply_live_eraser_step(session: &mut Session, live: &mut LiveEraser, seg: &[(
     if changed {
         let mut next = (*session.doc).clone();
         next.next_stroke_id = next_id;
-        next.strokes = updated;
+        next.strokes = strokes;
+        next.shapes = shapes;
         next.sync_active_to_pages();
         session.doc = Arc::new(next);
         session.bump_revision();
@@ -683,10 +778,494 @@ fn apply_live_eraser_step(session: &mut Session, live: &mut LiveEraser, seg: &[(
     }
 }
 
+/// Puts the last held corner at the pen, snapped to 45 degree steps from the corner before it.
+fn move_held_end(corners: &mut [StrokeSample], pen: StrokeSample) {
+    let anchor = match corners {
+        [.., before, _] => before.point(),
+        _ => return,
+    };
+    if let Some(end) = corners.last_mut() {
+        let snapped = snap_direction_45(anchor, pen.point(), HOLD_SNAP_DEGREES);
+        *end = StrokeSample {
+            x: snapped.x,
+            y: snapped.y,
+            ..pen
+        };
+    }
+}
+
 fn refresh_live_preview(live: &mut LiveStroke) {
     live.smoothed_preview = finalize_smoothed_samples(&live.stabilized_points, &live.pen.smoothing);
 }
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod paint_core_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn draw(s: &mut Session, from: (f64, f64), to: (f64, f64)) {
+        s.execute(
+            "stroke.draw",
+            &json!({ "kind": "BallPen", "points": [
+                StrokeSample::from_xy_pressure(from.0, from.1, 0.7),
+                StrokeSample::from_xy_pressure(to.0, to.1, 0.7),
+            ]}),
+        )
+        .unwrap();
+    }
+
+    /// A word of three short strokes around (100..160, 100) and one stroke far below.
+    fn session_with_word() -> Session {
+        let mut s = Session::default();
+        draw(&mut s, (100.0, 90.0), (104.0, 110.0));
+        draw(&mut s, (130.0, 90.0), (128.0, 110.0));
+        draw(&mut s, (158.0, 92.0), (160.0, 108.0));
+        draw(&mut s, (100.0, 300.0), (160.0, 300.0));
+        s
+    }
+
+    /// A fast horizontal scribble over the word, sampled every 2 px at 2 px/ms.
+    fn scribble() -> Vec<StrokeSample> {
+        let rows = [95.0, 98.0, 101.0, 104.0, 107.0, 103.0];
+        let corners: Vec<Point> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, &y)| Point::new(if i % 2 == 0 { 85.0 } else { 175.0 }, y))
+            .collect();
+        let mut out = Vec::new();
+        let mut t = 0.0;
+        for w in corners.windows(2) {
+            let n = (w[0].distance(w[1]) / 2.0).ceil() as usize;
+            for k in 0..n {
+                let p = w[0].lerp(w[1], k as f64 / n as f64);
+                let mut sample = StrokeSample::from_xy_pressure(p.x, p.y, 0.7);
+                sample.time_ms = t;
+                t += 1.0;
+                out.push(sample);
+            }
+        }
+        out
+    }
+
+    fn draw_live(s: &mut Session, samples: &[StrokeSample]) -> Option<FinishedLiveDraw> {
+        s.begin_live_stroke(samples[0]);
+        for &p in &samples[1..] {
+            s.update_live_stroke(p);
+        }
+        s.finish_live_stroke_with_shape()
+    }
+
+    #[test]
+    fn a_live_scribble_erases_the_word_only_when_the_preference_is_on() {
+        let mut s = session_with_word();
+        s.execute("tool.select", &json!({ "tool": "BallPen" }))
+            .unwrap();
+        let finished = draw_live(&mut s, &scribble());
+        assert!(
+            matches!(finished, Some(FinishedLiveDraw::Stroke(_))),
+            "off by default"
+        );
+        assert_eq!(s.doc.strokes.len(), 5);
+        s.execute("edit.undo", &json!({})).unwrap();
+
+        let out = s
+            .execute("pen.setScribbleToErase", &json!({ "enabled": true }))
+            .unwrap();
+        assert_eq!(out["enabled"], true);
+        let finished = draw_live(&mut s, &scribble());
+        assert!(matches!(
+            finished,
+            Some(FinishedLiveDraw::ScribbleErased {
+                strokes: 3,
+                shapes: 0
+            })
+        ));
+        assert_eq!(s.doc.strokes.len(), 1, "only the far stroke is left");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc.strokes.len(), 4, "one undo brings the word back");
+
+        // The highlighter never scribble-erases.
+        s.execute("tool.select", &json!({ "tool": "Highlighter" }))
+            .unwrap();
+        let finished = draw_live(&mut s, &scribble());
+        assert!(matches!(finished, Some(FinishedLiveDraw::Stroke(_))));
+    }
+
+    #[test]
+    fn the_scribble_erase_command_reports_what_it_removed() {
+        let mut s = session_with_word();
+        let out = s
+            .execute("stroke.scribbleErase", &json!({ "points": scribble() }))
+            .unwrap();
+        assert_eq!(out["erasedStrokes"], 3);
+        assert_eq!(s.doc.strokes.len(), 1);
+        let line = [
+            StrokeSample::from_xy_pressure(85.0, 100.0, 0.7),
+            StrokeSample::from_xy_pressure(175.0, 100.0, 0.7),
+        ];
+        let out = s
+            .execute("stroke.scribbleErase", &json!({ "points": line }))
+            .unwrap();
+        assert_eq!(out["erased"], false);
+        assert!(
+            s.execute("stroke.scribbleErase", &json!({ "points": [] }))
+                .is_err()
+        );
+        assert!(
+            s.execute(
+                "stroke.scribbleErase",
+                &json!({ "points": scribble(), "zoom": 0.0 })
+            )
+            .is_err()
+        );
+        assert!(s.execute("pen.setDrawAndHold", &json!({})).is_err());
+    }
+
+    #[test]
+    fn draw_and_hold_can_be_turned_off() {
+        let mut s = Session::default();
+        s.execute("pen.setDrawAndHold", &json!({ "enabled": false }))
+            .unwrap();
+        let circle: Vec<StrokeSample> = (0..=40)
+            .map(|i| {
+                let a = std::f64::consts::TAU * (f64::from(i) / 40.0);
+                StrokeSample::from_xy_pressure(240.0 + 60.0 * a.cos(), 240.0 + 60.0 * a.sin(), 0.6)
+            })
+            .collect();
+        s.begin_live_stroke(circle[0]);
+        for &p in &circle[1..] {
+            s.update_live_stroke(p);
+        }
+        assert!(!s.lock_live_stroke_recognized_shape());
+        assert!(!s.lock_live_stroke_straight());
+        s.execute("pen.setDrawAndHold", &json!({ "enabled": true }))
+            .unwrap();
+        assert!(s.lock_live_stroke_recognized_shape());
+    }
+
+    fn live_path(s: &mut Session, corners: &[(f64, f64)]) {
+        let mut pts = Vec::new();
+        for w in corners.windows(2) {
+            let (a, b) = (Point::new(w[0].0, w[0].1), Point::new(w[1].0, w[1].1));
+            let n = (a.distance(b) / 2.0).ceil() as usize;
+            for k in 0..n {
+                let p = a.lerp(b, k as f64 / n as f64);
+                pts.push(StrokeSample::from_xy_pressure(p.x, p.y, 0.6));
+            }
+        }
+        let (x, y) = corners[corners.len() - 1];
+        pts.push(StrokeSample::from_xy_pressure(x, y, 0.6));
+        s.begin_live_stroke(pts[0]);
+        for &p in &pts[1..] {
+            s.update_live_stroke(p);
+        }
+    }
+
+    #[test]
+    fn holding_a_zigzag_keeps_its_corners_in_the_committed_stroke() {
+        let mut s = Session::default();
+        s.execute("tool.select", &json!({ "tool": "BallPen" }))
+            .unwrap();
+        let corners = [
+            (100.0, 100.0),
+            (220.0, 100.0),
+            (220.0, 180.0),
+            (340.0, 180.0),
+        ];
+        live_path(&mut s, &corners);
+        assert!(!s.lock_live_stroke_recognized_shape());
+        assert!(s.lock_live_stroke_straight());
+        assert!(matches!(
+            s.finish_live_stroke_with_shape(),
+            Some(FinishedLiveDraw::Stroke(_))
+        ));
+        let spine = &s.doc.strokes[0].smoothed_points;
+        for &(x, y) in &corners {
+            let nearest = spine
+                .iter()
+                .map(|p| p.point().distance(Point::new(x, y)))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                nearest < 3.0,
+                "corner ({x}, {y}) is {nearest} px from the stroke"
+            );
+        }
+    }
+
+    #[test]
+    fn a_held_line_snaps_to_45_degree_steps() {
+        let mut s = Session::default();
+        s.execute("tool.select", &json!({ "tool": "BallPen" }))
+            .unwrap();
+        // About 3 degrees off horizontal.
+        live_path(&mut s, &[(100.0, 100.0), (300.0, 110.0)]);
+        assert!(s.lock_live_stroke_straight());
+        s.update_live_stroke(StrokeSample::from_xy_pressure(320.0, 111.0, 0.6));
+        let corners = s
+            .live_stroke
+            .as_ref()
+            .unwrap()
+            .held_corners
+            .clone()
+            .unwrap();
+        assert_eq!(corners.len(), 2);
+        assert!(
+            (corners[1].y - 100.0).abs() < 1e-6,
+            "end snapped level: {:?}",
+            corners[1]
+        );
+        s.finish_live_stroke_with_shape();
+        let spine = &s.doc.strokes[0].smoothed_points;
+        assert!(spine.iter().all(|p| (p.y - 100.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn the_eraser_command_trims_highlighter_shapes() {
+        let mut s = Session::default();
+        s.execute(
+            "shape.insert",
+            &json!({ "kind": "Rectangle", "x1": 100.0, "y1": 100.0, "x2": 300.0, "y2": 200.0 }),
+        )
+        .unwrap();
+        let mut marked = (*s.doc.shapes[0]).clone();
+        marked.is_highlighter = true;
+        let mut next = (*s.doc).clone();
+        next.shapes[0] = Arc::new(marked);
+        next.sync_active_to_pages();
+        s.doc = Arc::new(next);
+        s.execute(
+            "stroke.erase",
+            &json!({ "mode": "PrecisionEraser", "path": [{ "x": 200.0, "y": 100.0, "radius": 10.0 }] }),
+        )
+        .unwrap();
+        assert!(s.doc.shapes.is_empty());
+        assert!(!s.doc.strokes.is_empty());
+        assert!(
+            s.doc
+                .strokes
+                .iter()
+                .all(|st| st.pen.kind == PenKind::Highlighter)
+        );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod export_scope_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn five_page_session() -> Session {
+        let mut s = Session::default();
+        for _ in 0..4 {
+            s.execute("page.add", &json!({})).unwrap();
+        }
+        assert_eq!(s.doc.page_count(), 5);
+        s
+    }
+
+    #[test]
+    fn pdf_scope_selects_all_current_range_or_list() {
+        let mut s = five_page_session();
+        for (params, expected) in [
+            (json!({ "in_memory": true }), 5),
+            (json!({ "in_memory": true, "scope": "all" }), 5),
+            (json!({ "in_memory": true, "scope": "current" }), 1),
+            (
+                json!({ "in_memory": true, "scope": "range", "from": 1, "to": 3 }),
+                3,
+            ),
+            (
+                json!({ "in_memory": true, "scope": "list", "pages": [4, 0] }),
+                2,
+            ),
+            (json!({ "in_memory": true, "pages": [2] }), 1),
+        ] {
+            let out = s.execute("export.pdf", &params).unwrap();
+            assert_eq!(out["pageCount"], expected, "{params}");
+        }
+    }
+
+    #[test]
+    fn invalid_scopes_are_rejected() {
+        let mut s = five_page_session();
+        for params in [
+            json!({ "in_memory": true, "scope": "range", "from": 3, "to": 1 }),
+            json!({ "in_memory": true, "scope": "range", "from": 0, "to": 5 }),
+            json!({ "in_memory": true, "scope": "range", "from": 0 }),
+            json!({ "in_memory": true, "scope": "list", "pages": [] }),
+            json!({ "in_memory": true, "scope": "everything" }),
+            json!({ "in_memory": true, "scope": "all" }),
+        ] {
+            let cmd = if params["scope"] == "all" {
+                "export.png"
+            } else {
+                "export.pdf"
+            };
+            assert!(s.execute(cmd, &params).is_err(), "{cmd} {params}");
+        }
+    }
+
+    #[test]
+    fn split_writes_one_numbered_file_per_page() {
+        let mut s = five_page_session();
+        let dir = std::env::temp_dir().join(format!("dc-export-split-{}", std::process::id()));
+        let base = dir.join("notes.svg");
+        let out = s
+            .execute(
+                "export.svg",
+                &json!({ "scope": "range", "from": 2, "to": 3, "split": true,
+                         "path": base.to_string_lossy() }),
+            )
+            .unwrap();
+        assert_eq!(out["pageCount"], 2);
+        assert!(dir.join("notes-3.svg").is_file());
+        assert!(dir.join("notes-4.svg").is_file());
+        assert!(!dir.join("notes-2.svg").exists());
+
+        let pdfs = s
+            .execute(
+                "export.pdf",
+                &json!({ "scope": "all", "split": true, "in_memory": true }),
+            )
+            .unwrap();
+        assert_eq!(pdfs["files"].as_array().unwrap().len(), 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod group_and_svg_command_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#0a0"/></svg>"##;
+
+    fn session_with_objects() -> Session {
+        let mut s = Session::default();
+        for x in [100.0, 300.0] {
+            s.execute(
+                "stroke.draw",
+                &json!({ "kind": "Pencil", "points": [
+                    StrokeSample::from_xy_pressure(x, 100.0, 0.7),
+                    StrokeSample::from_xy_pressure(x + 50.0, 120.0, 0.7),
+                ]}),
+            )
+            .unwrap();
+        }
+        s.execute(
+            "text.insert",
+            &json!({ "text": "label", "x": 50.0, "y": 300.0 }),
+        )
+        .unwrap();
+        s
+    }
+
+    #[test]
+    fn group_and_ungroup_are_undoable_commands() {
+        let mut s = session_with_objects();
+        let targets = json!([
+            { "kind": "stroke", "id": s.doc.strokes[0].id.0 },
+            { "kind": "text", "index": 0 },
+        ]);
+        let res = s
+            .execute("selection.group", &json!({ "targets": targets.clone() }))
+            .unwrap();
+        let gid = res["groupId"].as_u64().unwrap();
+        assert!(gid > 0);
+        assert_eq!(s.doc.strokes[0].group_id, gid);
+        assert_eq!(s.doc.strokes[1].group_id, 0);
+        assert_eq!(s.doc.texts[0].group_id, gid);
+        assert_eq!(s.doc.pages[s.doc.current_page].texts[0].group_id, gid);
+
+        // A second group gets a fresh id.
+        let other = json!([
+            { "kind": "stroke", "id": s.doc.strokes[1].id.0 },
+            { "kind": "text", "index": 0 },
+        ]);
+        let second = s
+            .execute("selection.group", &json!({ "targets": other }))
+            .unwrap();
+        assert!(second["groupId"].as_u64().unwrap() > gid);
+        s.execute("edit.undo", &Value::Null).unwrap();
+        assert_eq!(s.doc.texts[0].group_id, gid);
+
+        // Ungrouping one member dissolves the whole group.
+        let one = json!([{ "kind": "text", "index": 0 }]);
+        let res = s
+            .execute("selection.ungroup", &json!({ "targets": one }))
+            .unwrap();
+        assert_eq!(res["ungroupedCount"], 2);
+        assert_eq!(s.doc.strokes[0].group_id, 0);
+        s.execute("edit.undo", &Value::Null).unwrap();
+        assert_eq!(s.doc.strokes[0].group_id, gid);
+    }
+
+    #[test]
+    fn group_rejects_bad_selections() {
+        let mut s = session_with_objects();
+        let id = s.doc.strokes[0].id.0;
+        for targets in [
+            json!([{ "kind": "stroke", "id": id }]),
+            json!([{ "kind": "stroke", "id": id }, { "kind": "stroke", "id": id }]),
+            json!([{ "kind": "stroke", "id": id }, { "kind": "image", "index": 0 }]),
+            json!([{ "kind": "stroke", "id": 999_999 }, { "kind": "text", "index": 0 }]),
+        ] {
+            let before = s.doc.clone();
+            assert!(
+                s.execute("selection.group", &json!({ "targets": targets }))
+                    .is_err()
+            );
+            assert_eq!(s.doc, before);
+        }
+        let none = json!([{ "kind": "text", "index": 0 }]);
+        let res = s
+            .execute("selection.ungroup", &json!({ "targets": none }))
+            .unwrap();
+        assert_eq!(res["ungroupedCount"], 0);
+    }
+
+    #[test]
+    fn insert_svg_keeps_markup_and_a_preview() {
+        let mut s = Session::default();
+        let res = s
+            .execute(
+                "image.insertSvg",
+                &json!({ "svg": SVG, "x": 10.0, "y": 20.0 }),
+            )
+            .unwrap();
+        assert_eq!(res["imageCount"], 1);
+        let img = &s.doc.images[0];
+        assert!(img.is_svg());
+        assert_eq!(img.svg_bytes.as_slice(), SVG.as_bytes());
+        assert!(img.png_bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+        assert_eq!((img.pixel_width, img.pixel_height), (1024, 512));
+        assert!((img.width / img.height - 2.0).abs() < 1e-6);
+        s.execute("edit.undo", &Value::Null).unwrap();
+        assert!(s.doc.images.is_empty());
+    }
+
+    #[test]
+    fn insert_svg_refuses_hostile_markup() {
+        let mut s = Session::default();
+        for bad in [
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject/></svg>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><image href="https://example.invalid/a.png"/></svg>"#,
+            "not svg at all",
+        ] {
+            assert!(
+                s.execute("image.insertSvg", &json!({ "svg": bad }))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        assert!(s.execute("image.insertSvg", &json!({})).is_err());
+        assert!(s.doc.images.is_empty());
+    }
+}
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod pdf_command_tests {

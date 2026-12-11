@@ -2815,6 +2815,8 @@ mod tests {
             raw_points: Arc::clone(&pts_arc),
             smoothed_points: pts_arc,
             bounds,
+            z_order: 0,
+            group_id: 0,
         })
     }
 

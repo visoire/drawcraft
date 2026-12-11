@@ -23,6 +23,8 @@ pub mod icons;
 pub mod import;
 pub mod inspector;
 pub mod library_folders;
+#[cfg(not(target_arch = "wasm32"))]
+mod live_wait;
 pub mod modal;
 pub mod motion;
 pub mod page_format_picker;
@@ -243,6 +245,10 @@ pub struct ViewState {
     pub pending_camera_scan: bool,
     pub library_show_trash: bool,
     pub last_autosave_s: f64,
+    /// Pacing of autosave retries after failed writes (1 s doubling to 32 s).
+    pub autosave_backoff: drawcraft_storage::RetryBackoff,
+    /// No autosave before this time (seconds) while writes keep failing.
+    pub autosave_retry_at_s: f64,
     pub last_trash_cleanup_s: f64,
     pub zoom: f32,
     pub pan: [f64; 2],
@@ -446,6 +452,8 @@ impl Default for ViewState {
             pending_camera_scan: false,
             library_show_trash: false,
             last_autosave_s: 0.0,
+            autosave_backoff: drawcraft_storage::RetryBackoff::default(),
+            autosave_retry_at_s: 0.0,
             last_trash_cleanup_s: 0.0,
             zoom: 1.0,
             pan: [40.0, 24.0],
@@ -840,7 +848,8 @@ type AutosaveJob = (usize, PathBuf, Arc<Document>);
 #[cfg(not(target_arch = "wasm32"))]
 struct BackgroundAutosave {
     tx: Option<mpsc::Sender<Vec<AutosaveJob>>>,
-    failed_rx: mpsc::Receiver<(usize, PathBuf)>,
+    /// (slot, path, written) for every snapshot the worker handled.
+    results_rx: mpsc::Receiver<(usize, PathBuf, bool)>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -848,7 +857,7 @@ struct BackgroundAutosave {
 impl BackgroundAutosave {
     fn start() -> Result<Self, Vec<AutosaveJob>> {
         let (tx, rx) = mpsc::channel::<Vec<AutosaveJob>>();
-        let (failed_tx, failed_rx) = mpsc::channel::<(usize, PathBuf)>();
+        let (results_tx, results_rx) = mpsc::channel::<(usize, PathBuf, bool)>();
         let handle = std::thread::Builder::new()
             .name("drawcraft-autosave".to_string())
             .spawn(move || {
@@ -856,14 +865,14 @@ impl BackgroundAutosave {
                     while let Ok(more) = rx.try_recv() {
                         batch.extend(more);
                     }
-                    flush_autosave_batch(batch, &failed_tx);
+                    flush_autosave_batch(batch, &results_tx);
                 }
             })
             .ok();
         match handle {
             Some(handle) => Ok(Self {
                 tx: Some(tx),
-                failed_rx,
+                results_rx,
                 handle: Some(handle),
             }),
             None => Err(Vec::new()),
@@ -881,10 +890,18 @@ impl BackgroundAutosave {
         }
     }
 
-    fn requeue_failures(&self, session: &mut Session) {
-        while let Ok((slot_idx, path)) = self.failed_rx.try_recv() {
-            session.mark_slot_dirty_if_matching(slot_idx, &path);
+    /// Marks notebooks whose write failed dirty again. Returns (failed, written) counts.
+    fn requeue_failures(&self, session: &mut Session) -> AutosaveTally {
+        let mut tally = AutosaveTally::default();
+        while let Ok((slot_idx, path, written)) = self.results_rx.try_recv() {
+            if written {
+                tally.written += 1;
+            } else {
+                tally.failed += 1;
+                session.mark_slot_dirty_if_matching(slot_idx, &path);
+            }
         }
+        tally
     }
 
     fn shutdown(&mut self, session: &mut Session) {
@@ -892,7 +909,7 @@ impl BackgroundAutosave {
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
-        self.requeue_failures(session);
+        let _ = self.requeue_failures(session);
     }
 }
 
@@ -907,31 +924,64 @@ impl BackgroundAutosave {
 
     fn enqueue(&mut self, _jobs: Vec<AutosaveJob>) {}
 
-    fn requeue_failures(&self, _session: &mut Session) {}
+    fn requeue_failures(&self, _session: &mut Session) -> AutosaveTally {
+        AutosaveTally::default()
+    }
 
     fn shutdown(&mut self, _session: &mut Session) {}
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn flush_autosave_batch(jobs: Vec<AutosaveJob>, failed_tx: &mpsc::Sender<(usize, PathBuf)>) {
+fn flush_autosave_batch(jobs: Vec<AutosaveJob>, results_tx: &mpsc::Sender<(usize, PathBuf, bool)>) {
     // Keep only the latest snapshot per file path when multiple edits accumulated.
     let mut latest_by_path: HashMap<PathBuf, (usize, Arc<Document>)> = HashMap::new();
     for (slot_idx, path, doc) in jobs {
         latest_by_path.insert(path, (slot_idx, doc));
     }
     for (path, (slot_idx, doc)) in latest_by_path {
-        if drawcraft_engine::library::write_document_snapshot(&path, &doc).is_err() {
-            let _ = failed_tx.send((slot_idx, path));
+        let written = drawcraft_engine::library::write_document_snapshot(&path, &doc).is_ok();
+        let _ = results_tx.send((slot_idx, path, written));
+    }
+}
+
+/// Outcome counts of autosave writes since the last check.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct AutosaveTally {
+    failed: usize,
+    written: usize,
+}
+
+impl AutosaveTally {
+    /// Applies the tally to the retry pacing; returns the earliest time (seconds) for the
+    /// next autosave.
+    fn pace(
+        self,
+        backoff: &mut drawcraft_storage::RetryBackoff,
+        now_s: f64,
+        retry_at_s: f64,
+    ) -> f64 {
+        if self.failed > 0 {
+            now_s + f64::from(backoff.on_failure()) / 1000.0
+        } else if self.written > 0 {
+            backoff.on_success();
+            now_s
+        } else {
+            retry_at_s
         }
     }
 }
 
-fn write_jobs_sync(session: &mut Session, jobs: Vec<AutosaveJob>) {
+fn write_jobs_sync(session: &mut Session, jobs: Vec<AutosaveJob>) -> AutosaveTally {
+    let mut tally = AutosaveTally::default();
     for (slot_idx, path, doc) in jobs {
-        if drawcraft_engine::library::write_document_snapshot(&path, &doc).is_err() {
+        if drawcraft_engine::library::write_document_snapshot(&path, &doc).is_ok() {
+            tally.written += 1;
+        } else {
+            tally.failed += 1;
             session.mark_slot_dirty_if_matching(slot_idx, &path);
         }
     }
+    tally
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2069,12 +2119,18 @@ impl DrawCraftApp {
 
     fn pump_background_autosave(&mut self, now_s: f64) {
         if let Some(worker) = &self.autosave {
-            worker.requeue_failures(&mut self.session);
+            let tally = worker.requeue_failures(&mut self.session);
+            self.view.autosave_retry_at_s = tally.pace(
+                &mut self.view.autosave_backoff,
+                now_s,
+                self.view.autosave_retry_at_s,
+            );
         }
         if self.session.has_dirty_notebooks()
             && self.session.live_stroke.is_none()
             && self.session.live_eraser.is_none()
             && now_s - self.view.last_autosave_s >= 1.5
+            && now_s >= self.view.autosave_retry_at_s
         {
             if let Ok(jobs) = self.session.take_dirty_notebook_snapshots()
                 && !jobs.is_empty()
@@ -2087,7 +2143,12 @@ impl DrawCraftApp {
                 if let Some(worker) = &mut self.autosave {
                     worker.enqueue(jobs);
                 } else {
-                    write_jobs_sync(&mut self.session, jobs);
+                    let tally = write_jobs_sync(&mut self.session, jobs);
+                    self.view.autosave_retry_at_s = tally.pace(
+                        &mut self.view.autosave_backoff,
+                        now_s,
+                        self.view.autosave_retry_at_s,
+                    );
                 }
             }
             self.view.last_autosave_s = now_s;
@@ -3407,6 +3468,59 @@ pub fn default_pen_kind() -> PenKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn failed_autosave_keeps_the_notebook_unsaved_and_backs_off() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("drawcraft_ui_autosave_{nanos}"));
+        let mut session = Session::open_library(dir.clone());
+        let _ = session.execute("notebook.create", &json!({ "title": "Kept" }));
+        let _ = session.save_library();
+        let _ = session.execute("page.add", &json!({}));
+        let jobs = session.take_dirty_notebook_snapshots().unwrap_or_default();
+        assert_eq!(jobs.len(), 1);
+        assert!(!session.has_dirty_notebooks());
+
+        // A non-empty directory where the file should go makes every write fail.
+        for (_, path, _) in &jobs {
+            let _ = std::fs::remove_file(path);
+            let _ = std::fs::create_dir_all(path);
+            let _ = std::fs::write(path.join("blocker"), b"x");
+        }
+        let mut backoff = drawcraft_storage::RetryBackoff::default();
+        let tally = write_jobs_sync(&mut session, jobs);
+        assert_eq!(tally.failed, 1);
+        assert!(session.has_dirty_notebooks(), "unsaved work is retained");
+        let retry_at = tally.pace(&mut backoff, 10.0, 0.0);
+        assert!((retry_at - 11.0).abs() < 1e-9, "first retry after 1 s");
+        let retry_at = AutosaveTally {
+            failed: 1,
+            written: 0,
+        }
+        .pace(&mut backoff, 11.0, retry_at);
+        assert!((retry_at - 13.0).abs() < 1e-9, "then 2 s");
+
+        // Once the path is writable again the retry saves it and the pacing resets.
+        let jobs = session.take_dirty_notebook_snapshots().unwrap_or_default();
+        for (_, path, _) in &jobs {
+            let _ = std::fs::remove_dir_all(path);
+        }
+        let tally = write_jobs_sync(&mut session, jobs);
+        assert_eq!(
+            tally,
+            AutosaveTally {
+                failed: 0,
+                written: 1
+            }
+        );
+        assert!(!session.has_dirty_notebooks());
+        assert!((tally.pace(&mut backoff, 20.0, retry_at) - 20.0).abs() < 1e-9);
+        assert_eq!(backoff.peek_ms(), drawcraft_storage::RETRY_INITIAL_DELAY_MS);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn default_view_state_splits_sidebars_and_hides_modals() {
