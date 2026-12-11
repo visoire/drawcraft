@@ -12,6 +12,7 @@
 
 pub mod commands;
 pub mod library;
+pub mod search;
 pub mod stickers;
 pub mod study;
 pub mod sync_state;
@@ -165,6 +166,7 @@ pub struct Session {
     pub prefs: UserStudioConfig,
     pub(crate) library: library::LibraryState,
     pub(crate) sync: sync_state::SessionSyncState,
+    pub(crate) search: search::SearchCache,
 }
 
 impl Default for Session {
@@ -210,6 +212,7 @@ impl Session {
                 ..Default::default()
             },
             sync: sync_state::SessionSyncState::default(),
+            search: search::SearchCache::default(),
         };
         session.apply_pen_size_preferences();
         session

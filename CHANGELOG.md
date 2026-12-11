@@ -4,6 +4,13 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- Engine command `search.notebook` finds text in notebook text items and in the text of PDF page backgrounds, a few pages per call, with the matched rectangle in page points. PDF text is read on demand and kept only in the session; nothing is added to saved notebooks or to sync.
+
+### Documentation
+- `docs/STANDARDS_GAP.md` compares the repository with the shared engineering standards of the sibling projects.
+- ROADMAP: the unshipped items that 1.1.0 listed as shipped are back under "Next".
+
 ## [1.1.0] - 2026-12-11
 
 Self-hosted sync with three-way merge and live sync, plus groups, draw order and vector images in the document model, PDF export that keeps the source pages, scribble to erase and sticker packs.

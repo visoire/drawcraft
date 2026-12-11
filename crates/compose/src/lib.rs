@@ -14,6 +14,7 @@ pub mod export;
 pub mod pdf;
 mod pdf_metadata;
 mod pdf_passthrough;
+pub mod pdf_text;
 mod pdf_writer;
 pub mod svg;
 pub mod window;

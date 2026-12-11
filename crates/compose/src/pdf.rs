@@ -133,7 +133,7 @@ pub fn pdf_pt_to_page_size(w_pt: f32, h_pt: f32) -> (u32, u32) {
     )
 }
 
-fn open_pdf(bytes: Arc<Vec<u8>>) -> Result<Pdf, PdfError> {
+pub(crate) fn open_pdf(bytes: Arc<Vec<u8>>) -> Result<Pdf, PdfError> {
     if bytes.is_empty() {
         return Err(PdfError::Empty);
     }
