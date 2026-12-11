@@ -186,6 +186,34 @@ pub fn adjust_brightness_rgba8(px: [u8; 4], factor: f32) -> [u8; 4] {
     [q(px[0]), q(px[1]), q(px[2]), px[3]]
 }
 
+/// Smallest and largest contrast or brightness a person can choose for PDF pages.
+pub const PAGE_ADJUST_RANGE: (f32, f32) = (0.5, 2.0);
+
+/// Clamps a page contrast or brightness factor to [`PAGE_ADJUST_RANGE`] in steps of one
+/// hundredth; a value that is not a number becomes `1.0` (no change).
+#[must_use]
+pub fn sanitize_page_adjust(factor: f32) -> f32 {
+    if factor.is_finite() {
+        (factor.clamp(PAGE_ADJUST_RANGE.0, PAGE_ADJUST_RANGE.1) * 100.0).round() / 100.0
+    } else {
+        1.0
+    }
+}
+
+/// Applies page contrast, then brightness, to a straight-RGBA8 buffer in place. A factor of
+/// `1.0` skips its pass.
+pub fn adjust_buffer(rgba: &mut [u8], contrast: f32, brightness: f32) {
+    let contrast = sanitize_page_adjust(contrast);
+    let brightness = sanitize_page_adjust(brightness);
+    if (contrast - 1.0).abs() < f32::EPSILON && (brightness - 1.0).abs() < f32::EPSILON {
+        return;
+    }
+    let (pixels, _trailing) = rgba.as_chunks_mut::<4>();
+    for px in pixels {
+        *px = adjust_brightness_rgba8(adjust_contrast_rgba8(*px, contrast), brightness);
+    }
+}
+
 /// How the pages of a PDF are tinted for reading.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -608,5 +636,26 @@ mod tests {
         );
         let odd = PdfFilter::Oled.ink_on_page(Color::new(f32::NAN, f32::INFINITY, -4.0, f32::NAN));
         assert!(odd.r.is_finite() && odd.g.is_finite() && odd.b.is_finite());
+    }
+
+    #[test]
+    fn page_adjust_is_clamped_and_neutral_when_one() {
+        assert_eq!(sanitize_page_adjust(f32::NAN), 1.0);
+        assert_eq!(sanitize_page_adjust(f32::INFINITY), 1.0);
+        assert_eq!(sanitize_page_adjust(-3.0), 0.5);
+        assert_eq!(sanitize_page_adjust(9.0), 2.0);
+        assert_eq!(sanitize_page_adjust(1.234), 1.23);
+        let mut px = [10_u8, 120, 250, 77, 0, 0];
+        let before = px;
+        adjust_buffer(&mut px, 1.0, 1.0);
+        assert_eq!(px, before, "neutral factors skip the pass");
+        adjust_buffer(&mut px, f32::NAN, f32::NAN);
+        assert_eq!(px, before, "not a number counts as neutral");
+        adjust_buffer(&mut px, 1.0, 2.0);
+        assert_eq!(&px[..4], &[20, 240, 255, 77], "alpha kept, brighter");
+        assert_eq!(&px[4..], &[0, 0], "trailing bytes untouched");
+        let mut dim = [200_u8, 200, 200, 255];
+        adjust_buffer(&mut dim, 2.0, 1.0);
+        assert!(dim[0] > 200, "contrast pushes light values up: {dim:?}");
     }
 }

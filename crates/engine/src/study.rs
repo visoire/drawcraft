@@ -69,6 +69,10 @@ struct StudyPrefsParams {
     pdf_filter: Option<String>,
     #[serde(default)]
     pdf_filter_strength: Option<f32>,
+    #[serde(default)]
+    pdf_contrast: Option<f32>,
+    #[serde(default)]
+    pdf_brightness: Option<f32>,
 }
 
 #[derive(Default, Deserialize)]
@@ -273,10 +277,12 @@ pub(crate) fn cmd_study_prefs(
         && p.pdf_dark_mode.is_none()
         && p.pdf_filter.is_none()
         && p.pdf_filter_strength.is_none()
+        && p.pdf_contrast.is_none()
+        && p.pdf_brightness.is_none()
     {
         return Err(invalid(
             id,
-            "requires at least one of `left_handed`, `finger_drawing`, `pdf_dark_mode`, `pdf_filter` or `pdf_filter_strength`",
+            "requires at least one of `left_handed`, `finger_drawing`, `pdf_dark_mode`, `pdf_filter`, `pdf_filter_strength`, `pdf_contrast` or `pdf_brightness`",
         ));
     }
     let filter =
@@ -294,6 +300,17 @@ pub(crate) fn cmd_study_prefs(
             "`pdf_filter_strength` must be a number from 0 to 1",
         ));
     }
+    for (name, value) in [
+        ("pdf_contrast", p.pdf_contrast),
+        ("pdf_brightness", p.pdf_brightness),
+    ] {
+        if value.is_some_and(|v| !v.is_finite()) {
+            return Err(invalid(
+                id,
+                format!("`{name}` must be a number from 0.5 to 2"),
+            ));
+        }
+    }
     if let Some(v) = p.left_handed {
         session.prefs.left_handed = v;
     }
@@ -309,9 +326,17 @@ pub(crate) fn cmd_study_prefs(
     if let Some(strength) = p.pdf_filter_strength {
         session.prefs.pdf_filter_strength = drawcraft_color::sanitize_filter_strength(strength);
     }
+    if let Some(v) = p.pdf_contrast {
+        session.prefs.pdf_contrast = drawcraft_color::sanitize_page_adjust(v);
+    }
+    if let Some(v) = p.pdf_brightness {
+        session.prefs.pdf_brightness = drawcraft_color::sanitize_page_adjust(v);
+    }
     let _ = session.save_prefs();
     session.bump_revision();
     Ok(json!({
+        "pdf_contrast": session.prefs.pdf_contrast,
+        "pdf_brightness": session.prefs.pdf_brightness,
         "left_handed": session.prefs.left_handed,
         "finger_drawing": session.prefs.finger_drawing,
         "pdf_dark_mode": session.prefs.pdf_dark_mode,
@@ -453,6 +478,32 @@ mod tests {
         assert!(s.doc.flashcards.is_empty());
         run(&mut s, "edit.undo", json!({}))?;
         assert_eq!(s.doc.flashcards.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn page_contrast_and_brightness_are_set_clamped_and_refuse_non_numbers()
+    -> Result<(), EngineError> {
+        let mut s = Session::default();
+        let v = run(&mut s, "prefs.setStudy", json!({"pdf_contrast": 1.5}))?;
+        assert_eq!(v["pdf_contrast"], 1.5);
+        assert_eq!(v["pdf_brightness"], 1.0);
+        let v = run(
+            &mut s,
+            "prefs.setStudy",
+            json!({"pdf_brightness": 99, "pdf_contrast": 0.0}),
+        )?;
+        assert_eq!(v["pdf_brightness"], 2.0);
+        assert_eq!(v["pdf_contrast"], 0.5);
+        assert!(run(&mut s, "prefs.setStudy", json!({"pdf_contrast": "high"})).is_err());
+        assert!(
+            run(
+                &mut s,
+                "prefs.setStudy",
+                json!({"pdf_brightness": null, "left_handed": null})
+            )
+            .is_err()
+        );
         Ok(())
     }
 

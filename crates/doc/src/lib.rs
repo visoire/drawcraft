@@ -4223,6 +4223,14 @@ fn is_full_pdf_filter_strength(value: &f32) -> bool {
     (*value - drawcraft_color::DEFAULT_PDF_FILTER_STRENGTH).abs() < f32::EPSILON
 }
 
+fn default_page_adjust() -> f32 {
+    1.0
+}
+
+fn is_neutral_page_adjust(value: &f32) -> bool {
+    (*value - 1.0).abs() < f32::EPSILON
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -7925,6 +7933,18 @@ pub struct UserStudioConfig {
         skip_serializing_if = "is_full_pdf_filter_strength"
     )]
     pub pdf_filter_strength: f32,
+    /// Contrast of PDF pages, `0.5..=2.0` (`1.0`, no change, by default).
+    #[serde(
+        default = "default_page_adjust",
+        skip_serializing_if = "is_neutral_page_adjust"
+    )]
+    pub pdf_contrast: f32,
+    /// Brightness of PDF pages, `0.5..=2.0` (`1.0`, no change, by default).
+    #[serde(
+        default = "default_page_adjust",
+        skip_serializing_if = "is_neutral_page_adjust"
+    )]
+    pub pdf_brightness: f32,
     /// Sticker folders, including empty ones (`Parent/Child`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sticker_folders: Vec<String>,
@@ -7970,6 +7990,8 @@ impl Default for UserStudioConfig {
             pdf_dark_mode: false,
             pdf_filter: PdfFilter::None,
             pdf_filter_strength: drawcraft_color::DEFAULT_PDF_FILTER_STRENGTH,
+            pdf_contrast: 1.0,
+            pdf_brightness: 1.0,
             scribble_to_erase: false,
             draw_and_hold: true,
             sticker_folders: Vec::new(),
@@ -7994,6 +8016,8 @@ impl UserStudioConfig {
             out.ui_scale = self.ui_scale;
             out.pdf_filter = self.pdf_filter;
             out.pdf_filter_strength = self.pdf_filter_strength;
+            out.pdf_contrast = self.pdf_contrast;
+            out.pdf_brightness = self.pdf_brightness;
             out.pdf_dark_mode = self.pdf_dark_mode;
         }
         if !self.sync_toolbar {
@@ -8620,6 +8644,8 @@ impl UserStudioConfig {
             pdf_filter_strength: drawcraft_color::sanitize_filter_strength(
                 self.pdf_filter_strength,
             ),
+            pdf_contrast: drawcraft_color::sanitize_page_adjust(self.pdf_contrast),
+            pdf_brightness: drawcraft_color::sanitize_page_adjust(self.pdf_brightness),
             scribble_to_erase: self.scribble_to_erase,
             draw_and_hold: self.draw_and_hold,
             sticker_folders,
@@ -9871,5 +9897,42 @@ mod tests {
             clean.stylus_buttons.eraser_end,
             StylusButtonAction::EraserHold
         );
+    }
+
+    #[test]
+    fn page_contrast_and_brightness_default_serialize_sanitize_and_follow_the_appearance_sync() {
+        let legacy: UserStudioConfig = serde_json::from_str("{}").unwrap();
+        assert!((legacy.pdf_contrast - 1.0).abs() < f32::EPSILON);
+        assert!((legacy.pdf_brightness - 1.0).abs() < f32::EPSILON);
+        let plain = serde_json::to_string(&UserStudioConfig::default()).unwrap();
+        assert!(!plain.contains("pdf_contrast") && !plain.contains("pdf_brightness"));
+        let set: UserStudioConfig =
+            serde_json::from_str(r#"{"pdf_contrast": 1.4, "pdf_brightness": 0.8}"#).unwrap();
+        let json = serde_json::to_string(&set).unwrap();
+        assert!(json.contains("pdf_contrast") && json.contains("pdf_brightness"));
+        for raw in [f32::NAN, f32::INFINITY, -1.0, 99.0] {
+            let cfg = UserStudioConfig {
+                pdf_contrast: raw,
+                pdf_brightness: raw,
+                ..UserStudioConfig::default()
+            }
+            .sanitized();
+            for v in [cfg.pdf_contrast, cfg.pdf_brightness] {
+                assert!((0.5..=2.0).contains(&v), "{raw} -> {v}");
+            }
+        }
+        let local = UserStudioConfig {
+            sync_appearance: false,
+            pdf_contrast: 1.5,
+            ..UserStudioConfig::default()
+        };
+        let remote = UserStudioConfig {
+            pdf_contrast: 0.7,
+            pdf_brightness: 0.7,
+            ..UserStudioConfig::default()
+        };
+        let kept = local.adopt_remote(&remote);
+        assert!((kept.pdf_contrast - 1.5).abs() < 1e-6);
+        assert!((kept.pdf_brightness - 1.0).abs() < 1e-6);
     }
 }

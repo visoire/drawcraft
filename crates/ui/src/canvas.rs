@@ -19,6 +19,7 @@ use egui::{
     Color32, CornerRadius, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2,
 };
 
+use crate::pdf_view::DisplayInk;
 use crate::theme::{Tokens, to_color32};
 use crate::{DrawCraftApp, SelectedObject};
 
@@ -863,7 +864,7 @@ fn sync_page_ribbon_cache(
         };
         if needs_rebuild {
             let mut render_pen = stroke.pen.clone();
-            render_pen.color = paper_color.resolve_ink_color(
+            render_pen.color = paper_color.display_ink_color(
                 theme,
                 auto_contrast,
                 stroke.pen.color,
@@ -938,7 +939,7 @@ fn build_stroke_ribbon_cached(
 ) -> RibbonMesh {
     let (theme, auto_contrast, paper_color) = color_key;
     let mut render_pen = stroke.pen.clone();
-    render_pen.color = paper_color.resolve_ink_color(
+    render_pen.color = paper_color.display_ink_color(
         theme,
         auto_contrast,
         stroke.pen.color,
@@ -1188,7 +1189,19 @@ fn paint_committed_strokes(
     );
     let (auto_contrast, paper_color) = crate::effective_doc_ink_context(app);
     let color_key = (app.session.prefs.theme, auto_contrast, paper_color);
-    if app.view.cached_page_key != page_key || app.view.cached_color_key != Some(color_key) {
+    let ink_filter = if app.session.doc.pdf_backdrop.is_some() {
+        app.session.prefs.effective_pdf_filter()
+    } else {
+        drawcraft_color::PdfFilter::None
+    };
+    crate::pdf_view::set_ink_filter(ink_filter);
+    if app.view.cached_page_key != page_key
+        || app.view.cached_color_key != Some(color_key)
+        || app.view.cached_ink_filter != ink_filter
+    {
+        app.canvas_cache.shapes.key = None;
+        app.canvas_cache.texts.key = None;
+        app.view.cached_ink_filter = ink_filter;
         if app.view.cached_page_key != page_key {
             app.view.clear_selection();
             app.view.text_style_open = false;
@@ -1771,7 +1784,7 @@ fn touch_start_has_paired_pointer(events: &[egui::Event], start_idx: usize) -> b
 /// The platform layer reports the physical source of every touch (Safari `touchType`), because on
 /// iPadOS a finger produces `PointerButton` *and* `Touch` events just like the Pencil does, so
 /// "has a paired pointer press" says nothing about who is touching. A reported `Direct` finger is
-/// blocked immediately — even before the first Apple Pencil stroke in the session. Without a
+/// blocked immediately â€” even before the first Apple Pencil stroke in the session. Without a
 /// report (desktop touch screens) the heuristic applies: no pressure and no paired pointer press.
 fn finger_is_blocked(
     app: &DrawCraftApp,
@@ -3208,7 +3221,7 @@ fn resolve_span_ink_color(spec: &TextLayoutSpec, raw: drawcraft_color::Color) ->
     if let Some(ctx) = spec.ink_ctx {
         to_color32(
             ctx.paper_color
-                .resolve_ink_color(ctx.theme, ctx.auto_contrast, clean, false),
+                .display_ink_color(ctx.theme, ctx.auto_contrast, clean, false),
         )
     } else {
         to_color32(clean)
@@ -6734,7 +6747,7 @@ fn render_inline_text_editor(
         auto_contrast,
         paper_color,
     });
-    let resolved_color = paper_color.resolve_ink_color(
+    let resolved_color = paper_color.display_ink_color(
         app.session.prefs.theme,
         auto_contrast,
         app.view.text_color_draft,
@@ -7176,7 +7189,7 @@ fn scale_rect_uniform(rect: Rect, scale: f32) -> Rect {
 
 /// Scales a laid-out [`egui::Galley`] uniformly in point space and folds the subpixel
 /// residual into row positions so `Tessellator`'s `round_text_to_pixels` never snaps
-/// canvas text by ±1px during zoom or pan.
+/// canvas text by Â±1px during zoom or pan.
 fn transform_galley_for_subpixel_zoom(
     base: &Arc<egui::Galley>,
     scale: f32,
@@ -7255,7 +7268,7 @@ fn sync_committed_text_cache(
         cache.items.reserve(doc.texts.len());
         for item in &doc.texts {
             let clean = item.as_ref().sanitized();
-            let color = to_color32(eff_paper_color.resolve_ink_color(
+            let color = to_color32(eff_paper_color.display_ink_color(
                 theme,
                 auto_contrast,
                 clean.color,
@@ -7852,14 +7865,14 @@ fn paint_committed_shapes(app: &mut DrawCraftApp, p: &egui::Painter, xf: Affine2
             }
         }
         let shape = item.as_ref().sanitized();
-        let color = eff_paper_color.resolve_ink_color(
+        let color = eff_paper_color.display_ink_color(
             app.session.prefs.theme,
             auto_contrast,
             shape.color,
             false,
         );
         let fill = shape.fill_color.map(|fc| {
-            let resolved = eff_paper_color.resolve_ink_color(
+            let resolved = eff_paper_color.display_ink_color(
                 app.session.prefs.theme,
                 auto_contrast,
                 fc,
@@ -7932,14 +7945,14 @@ fn paint_shape_preview(
         ..Default::default()
     };
     let (auto_contrast, eff_paper_color) = crate::effective_doc_ink_context(app);
-    let color = eff_paper_color.resolve_ink_color(
+    let color = eff_paper_color.display_ink_color(
         app.session.prefs.theme,
         auto_contrast,
         shape.color,
         false,
     );
     let fill = shape.fill_color.map(|fc| {
-        to_color32(eff_paper_color.resolve_ink_color(
+        to_color32(eff_paper_color.display_ink_color(
             app.session.prefs.theme,
             auto_contrast,
             fc,
@@ -8108,7 +8121,7 @@ fn paint_ruler(
         } else {
             0.0
         };
-        let angle_label = format!("{angle_degrees:+.0}°");
+        let angle_label = format!("{angle_degrees:+.0}Â°");
         let angle_galley = p.layout_no_wrap(angle_label, FontId::monospace(label_size), t.text);
         let angle_badge =
             Rect::from_center_size(center_screen, angle_galley.size() + Vec2::new(10.0, 4.0));
@@ -8179,7 +8192,7 @@ fn draw_pen_cursor(app: &DrawCraftApp, p: &egui::Painter, hover: Pos2, paper_bg:
     };
     let r = (pen.size * 0.5 * p_factor * app.view.zoom).clamp(2.0, 120.0);
     let (auto_contrast, eff_paper_color) = crate::effective_doc_ink_context(app);
-    let resolved = eff_paper_color.resolve_ink_color(
+    let resolved = eff_paper_color.display_ink_color(
         app.session.prefs.theme,
         auto_contrast,
         pen.color,
@@ -8706,14 +8719,14 @@ pub fn show(app: &mut DrawCraftApp, ui: &mut egui::Ui) {
 
             if let Some(live) = &app.session.live_stroke {
                 if let Some(shape) = &live.recognized_shape {
-                    let display_c = eff_paper_color.resolve_ink_color(
+                    let display_c = eff_paper_color.display_ink_color(
                         theme,
                         auto_contrast,
                         shape.color,
                         matches!(live.pen.kind, drawcraft_doc::PenKind::Highlighter),
                     );
                     let display_fill = shape.fill_color.map(|fc| {
-                        to_color32(eff_paper_color.resolve_ink_color(
+                        to_color32(eff_paper_color.display_ink_color(
                             theme,
                             auto_contrast,
                             fc,
@@ -8743,7 +8756,7 @@ pub fn show(app: &mut DrawCraftApp, ui: &mut egui::Ui) {
                     let preview = live.preview_samples();
                     let feather = (0.9 / app.view.zoom.max(0.25)).clamp(0.3, 2.5);
                     let mut display_pen = live.pen.clone();
-                    display_pen.color = eff_paper_color.resolve_ink_color(
+                    display_pen.color = eff_paper_color.display_ink_color(
                         theme,
                         auto_contrast,
                         live.pen.color,
@@ -8794,7 +8807,7 @@ fn render_floating_canvas_pills(
         color: Color32::from_rgba_unmultiplied(0, 0, 0, if t.is_dark { 96 } else { 22 }),
     };
 
-    // 1. Floating `[ Undo | Redo ]` pill — top-left (or top-right when left-handed).
+    // 1. Floating `[ Undo | Redo ]` pill â€” top-left (or top-right when left-handed).
     let pill_w = btn_size * 2.0 + 17.0;
     let undo_x = if left_handed {
         avail.right() - margin - pill_w
@@ -9195,7 +9208,7 @@ mod tests {
                     pos: pos2(550.0, 320.0),
                     force: Some(0.6),
                 },
-                // Palm lifting emits PointerButton(Primary, false) — must not interrupt active stylus!
+                // Palm lifting emits PointerButton(Primary, false) â€” must not interrupt active stylus!
                 egui::Event::Touch {
                     device_id: dev,
                     id: palm_id,
@@ -14013,7 +14026,7 @@ mod tests {
         assert_eq!(app.session.doc.strokes[0].raw_points.len(), 2);
 
         // Case B: direct canvas input with web-ordered PointerButton before Touch::Start where
-        // force is None — pointer owns the stroke without duplicating on Touch::Start.
+        // force is None â€” pointer owns the stroke without duplicating on Touch::Start.
         let b0 = pos2(450.0, 390.0);
         let b1 = pos2(530.0, 415.0);
         run_editor_frame(
@@ -14063,7 +14076,7 @@ mod tests {
         assert_eq!(app.session.doc.strokes[1].raw_points.len(), 2);
 
         // Case C: emulated PointerButton(true) arrives at the end of frame 1 and its paired
-        // Touch::Start at the same coordinates arrives at the start of frame 2 — the unmoved
+        // Touch::Start at the same coordinates arrives at the start of frame 2 â€” the unmoved
         // 1-point pointer stroke must be cancelled instead of committed as a dot.
         let c0 = pos2(450.0, 470.0);
         let c1 = pos2(550.0, 500.0);

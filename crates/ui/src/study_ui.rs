@@ -511,6 +511,45 @@ pub(crate) fn draw_pdf_filter_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t:
                     }
                 });
             }
+            let (lo, hi) = drawcraft_color::PAGE_ADJUST_RANGE;
+            for (label, key, current) in [
+                ("Contrast", "pdf_contrast", app.session.prefs.pdf_contrast),
+                (
+                    "Brightness",
+                    "pdf_brightness",
+                    app.session.prefs.pdf_brightness,
+                ),
+            ] {
+                let mut value = current;
+                ui.horizontal(|ui| {
+                    ui.set_min_height(ROW_HEIGHT);
+                    ui.label(RichText::new(label).color(t.text_muted));
+                    let resp = ui.add(
+                        egui::Slider::new(&mut value, lo..=hi)
+                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                    );
+                    if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                        run(app, "prefs.setStudy", json!({ key: value }));
+                    }
+                });
+            }
+            let adjusted = (app.session.prefs.pdf_contrast - 1.0).abs() > f32::EPSILON
+                || (app.session.prefs.pdf_brightness - 1.0).abs() > f32::EPSILON;
+            if adjusted
+                && ui
+                    .add_sized(
+                        vec2(120.0, ROW_HEIGHT),
+                        egui::Button::new(RichText::new("Reset contrast").color(t.text)),
+                    )
+                    .on_hover_text("Sets contrast and brightness back to 100%.")
+                    .clicked()
+            {
+                run(
+                    app,
+                    "prefs.setStudy",
+                    json!({ "pdf_contrast": 1.0, "pdf_brightness": 1.0 }),
+                );
+            }
         });
 }
 // ---------------------------------------------------------------------------------------------
@@ -1287,10 +1326,14 @@ fn draw_exit_focus(app: &mut DrawCraftApp, ctx: &egui::Context, t: &Tokens) {
 /// Draws the flashcard window and command palette on top of the editor.
 pub(crate) fn show_overlays(app: &mut DrawCraftApp, ctx: &egui::Context) {
     let t = Tokens::for_theme(app.session.prefs.theme);
-    crate::pdf_view::set_pdf_filter(
+    crate::pdf_view::set_pdf_look(
         ctx,
-        app.session.prefs.effective_pdf_filter(),
-        app.session.prefs.pdf_filter_strength,
+        crate::pdf_view::PageLook {
+            filter: app.session.prefs.effective_pdf_filter(),
+            strength: app.session.prefs.pdf_filter_strength,
+            contrast: app.session.prefs.pdf_contrast,
+            brightness: app.session.prefs.pdf_brightness,
+        },
     );
     crate::icons::set_touch_ui(ctx, app.view.study.touch_ui);
     if ctx.input(|i| {
@@ -1613,6 +1656,88 @@ mod tests {
         assert!((app.session.zoom - app.view.zoom).abs() < 1e-6);
     }
 
+    fn card_frame(
+        ctx: &egui::Context,
+        app: &mut DrawCraftApp,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        fn collect(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => {
+                    out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                }
+                egui::epaint::Shape::Vec(items) => items.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 1400.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            let t = Tokens::for_theme(app.session.prefs.theme);
+            draw_pdf_filter_card(app, ui, &t);
+        });
+        let mut texts = Vec::new();
+        for clipped in &out.shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    #[test]
+    fn the_page_color_card_shows_contrast_and_brightness_and_resets_them() {
+        let mut app = app_with_canvas();
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = card_frame(&ctx, &mut app, Vec::new());
+        }
+        for label in ["PDF page colors", "Contrast", "Brightness", "Off", "Sepia"] {
+            assert!(texts.iter().any(|(s, _)| s == label), "missing {label}");
+        }
+        assert!(
+            !texts.iter().any(|(s, _)| s == "Reset contrast"),
+            "nothing to reset yet"
+        );
+
+        run(
+            &mut app,
+            "prefs.setStudy",
+            json!({ "pdf_contrast": 1.4, "pdf_brightness": 0.8 }),
+        );
+        for _ in 0..3 {
+            texts = card_frame(&ctx, &mut app, Vec::new());
+        }
+        let reset = texts
+            .iter()
+            .find(|(s, _)| s == "Reset contrast")
+            .map(|(_, r)| r.center())
+            .expect("reset shows once adjusted");
+        let events = vec![
+            egui::Event::PointerMoved(reset),
+            egui::Event::PointerButton {
+                pos: reset,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: reset,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = card_frame(&ctx, &mut app, events);
+        assert!((app.session.prefs.pdf_contrast - 1.0).abs() < 1e-6);
+        assert!((app.session.prefs.pdf_brightness - 1.0).abs() < 1e-6);
+    }
     #[test]
     fn notebook_search_covers_every_page_including_the_active_one() {
         let mut app = app_with_canvas();

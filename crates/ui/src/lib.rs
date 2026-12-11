@@ -410,6 +410,8 @@ pub struct ViewState {
     pub cover_color_draft: customization_modals::CoverColorDraftState,
     pub cached_page_key: (usize, usize),
     pub cached_color_key: Option<(drawcraft_doc::UiTheme, bool, drawcraft_doc::PaperColor)>,
+    /// Filter the cached ink was built for; ink colors depend on it on PDF-backed pages.
+    pub cached_ink_filter: drawcraft_color::PdfFilter,
     pub motion: motion::MotionState,
     pub(crate) context_tray: toolbar::ContextTrayTransition,
     pub(crate) color_dock: toolbar::ColorDockState,
@@ -604,6 +606,7 @@ impl Default for ViewState {
             ),
             cached_page_key: (0, 0),
             cached_color_key: None,
+            cached_ink_filter: drawcraft_color::PdfFilter::None,
             motion: motion::MotionState::default(),
             context_tray: toolbar::ContextTrayTransition::default(),
             color_dock: toolbar::ColorDockState::default(),
