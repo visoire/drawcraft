@@ -12,6 +12,9 @@
 
 pub mod export;
 pub mod pdf;
+mod pdf_metadata;
+mod pdf_passthrough;
+mod pdf_writer;
 pub mod svg;
 pub mod window;
 
@@ -25,7 +28,8 @@ pub use window::{CacheError, PAGE_MARGIN, PageBitmap, PageWindowCache, window_pa
 
 use drawcraft_color::BlendMode;
 use drawcraft_doc::{
-    Document, GeometricShape, PageImage, PaperTemplate, PenSettings, StrokeSample, TextItem,
+    Document, GeometricShape, PageImage, PagePaintStep, PaperTemplate, PenKind, PenSettings,
+    StrokeSample, TextItem, page_paint_steps,
 };
 use drawcraft_geom::{IRect, Point};
 use drawcraft_paint::render_stroke_to_surface;
@@ -776,7 +780,12 @@ fn blit_opaque_rgba(surface: &mut Surface, rgba: &[u8], w: u32, h: u32) {
     }
 }
 
-fn rotate_rgba_quarter_turns(rgba: &[u8], w: u32, h: u32, turns: u8) -> (Vec<u8>, u32, u32) {
+pub(crate) fn rotate_rgba_quarter_turns(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    turns: u8,
+) -> (Vec<u8>, u32, u32) {
     let t = turns % 4;
     if t == 0 || w == 0 || h == 0 {
         return (rgba.to_vec(), w, h);
@@ -863,23 +872,132 @@ pub fn render_document(
     } else {
         render_paper(&mut surface, doc);
     }
-    for image in &doc.images {
-        draw_page_image(&mut surface, image);
+    let live_is_highlighter = live_stroke.is_some_and(|(pen, _)| pen.kind == PenKind::Highlighter);
+    let mut live_drawn = false;
+    for step in page_paint_steps(&doc.strokes, &doc.shapes, &doc.texts, &doc.images) {
+        if live_is_highlighter
+            && !live_drawn
+            && matches!(
+                step,
+                PagePaintStep::InkRun(_) | PagePaintStep::Text(_) | PagePaintStep::Shape(_)
+            )
+            && let Some((pen, samples)) = live_stroke
+        {
+            render_stroke_to_surface(&mut surface, pen, samples);
+            live_drawn = true;
+        }
+        match step {
+            PagePaintStep::Images(indices) => {
+                for image in indices.iter().filter_map(|&i| doc.images.get(i)) {
+                    draw_page_image(&mut surface, image);
+                }
+            }
+            PagePaintStep::Highlighters(indices) | PagePaintStep::InkRun(indices) => {
+                for stroke in indices.iter().filter_map(|&i| doc.strokes.get(i)) {
+                    render_stroke_to_surface(&mut surface, &stroke.pen, &stroke.smoothed_points);
+                }
+            }
+            PagePaintStep::HighlighterShape(idx) => {
+                if let Some(shape) = doc.shapes.get(idx) {
+                    draw_highlighter_shape(&mut surface, shape);
+                }
+            }
+            PagePaintStep::Text(idx) => {
+                if let Some(item) = doc.texts.get(idx) {
+                    draw_text_item(&mut surface, doc.width, item);
+                }
+            }
+            PagePaintStep::Shape(idx) => {
+                if let Some(shape) = doc.shapes.get(idx) {
+                    draw_shape(&mut surface, shape);
+                }
+            }
+        }
     }
-    for stroke in &doc.strokes {
-        render_stroke_to_surface(&mut surface, &stroke.pen, &stroke.smoothed_points);
-    }
-    for item in &doc.texts {
-        draw_text_item(&mut surface, doc.width, item);
-    }
-    for shape in &doc.shapes {
-        draw_shape(&mut surface, shape);
-    }
-    if let Some((pen, samples)) = live_stroke {
+    if let Some((pen, samples)) = live_stroke
+        && !live_drawn
+    {
         render_stroke_to_surface(&mut surface, pen, samples);
     }
     draw_hidden_study_tapes(&mut surface, doc);
     surface
+}
+
+/// Draws a highlighter shape with a multiply blend: fill and outline are each rendered into
+/// a scratch layer first, so overlapping segments do not darken twice.
+fn draw_highlighter_shape(surface: &mut Surface, item: &GeometricShape) {
+    let shape = item.sanitized();
+    let points: Vec<Point> = shape
+        .path_segments()
+        .into_iter()
+        .flat_map(|(pts, _)| pts)
+        .filter(|p| p.is_finite())
+        .collect();
+    let (Some(min_x), Some(max_x), Some(min_y), Some(max_y)) = (
+        points.iter().map(|p| p.x).reduce(f64::min),
+        points.iter().map(|p| p.x).reduce(f64::max),
+        points.iter().map(|p| p.y).reduce(f64::min),
+        points.iter().map(|p| p.y).reduce(f64::max),
+    ) else {
+        return;
+    };
+    let pad = f64::from(shape.width) + 2.0;
+    let x0 = ((min_x - pad).floor() as i32).max(0);
+    let y0 = ((min_y - pad).floor() as i32).max(0);
+    let x1 = ((max_x + pad).ceil() as i32).min(surface.width() as i32 - 1);
+    let y1 = ((max_y + pad).ceil() as i32).min(surface.height() as i32 - 1);
+    if x0 > x1 || y0 > y1 {
+        return;
+    }
+    let area = (x0, y0, x1, y1);
+    if shape.is_closed()
+        && let Some(fill) = shape.fill_color
+        && fill.a > 0.0
+    {
+        let fill_only = GeometricShape {
+            fill_color: Some(fill.with_alpha(1.0)),
+            color: drawcraft_color::Color::TRANSPARENT,
+            ..shape.clone()
+        };
+        composite_multiply(surface, &fill_only, area, fill);
+    }
+    if shape.color.a > 0.0 {
+        let outline_only = GeometricShape {
+            fill_color: None,
+            color: shape.color.with_alpha(1.0),
+            ..shape.clone()
+        };
+        composite_multiply(surface, &outline_only, area, shape.color);
+    }
+}
+
+fn composite_multiply(
+    surface: &mut Surface,
+    part: &GeometricShape,
+    (x0, y0, x1, y1): (i32, i32, i32, i32),
+    color: drawcraft_color::Color,
+) {
+    let mut scratch = Surface::new(
+        surface.width(),
+        surface.height(),
+        drawcraft_color::Color::TRANSPARENT,
+    );
+    draw_shape(&mut scratch, part);
+    let color = color.sanitized();
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let coverage = scratch.pixel(x, y)[3];
+            if coverage <= 0.0 {
+                continue;
+            }
+            surface.blend_pixel(
+                x,
+                y,
+                [color.r, color.g, color.b, coverage * color.a],
+                BlendMode::Multiply,
+            );
+        }
+    }
 }
 
 /// Covers content under every study tape that has not been revealed, so exports and previews

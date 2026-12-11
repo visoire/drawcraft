@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300">
+  <title>Quick Notes</title>
+  <rect x="0" y="0" width="400" height="300" fill="#FFFFFF"/>
+  <defs>
+    <pattern id="paper-ruled" x="0" y="84.0" width="24" height="24" patternUnits="userSpaceOnUse">
+      <line x1="0" y1="12.0" x2="24" y2="12.0" stroke="#DCE1E8" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <g id="paper-template">
+    <rect x="0" y="84.0" width="400" height="168" fill="url(#paper-ruled)"/>
+    <line x1="112" y1="0" x2="112" y2="300" stroke="#E08B8B" stroke-width="1.2"/>
+  </g>
+  <g class="ink-strokes">
+    <g fill="#FFEB3B" fill-opacity="0.420" style="mix-blend-mode:multiply">
+      <path d="M20 98L20 122L380 122L380 98L30 98L20 98Z"/>
+    </g>
+  </g>
+  <g class="geometric-shapes" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 60 60 L 340 60 L 340 160 L 60 160 Z" fill="#FFD900" fill-opacity="0.500" stroke="#FFD900" stroke-width="6" stroke-opacity="0.500" style="mix-blend-mode:multiply"/>
+  </g>
+  <g class="ink-strokes">
+    <g fill="#090909">
+      <path d="M20 98.54C19.55 98.56 18.97 98.97 18.97 98.97L18.54 100L18.97 101.03C18.97 101.03 19.55 101.46 20 101.46C80.17 101.53 319.83 101.53 380 101.46C380.45 101.46 381.03 101.03 381.03 101.03L381.46 100L381.03 98.97C381.03 98.97 380.45 98.54 380 98.54C321.5 98.47 90 98.54 30 98.54C26 98.54 21.84 98.47 20 98.54Z"/>
+    </g>
+  </g>
+</svg>

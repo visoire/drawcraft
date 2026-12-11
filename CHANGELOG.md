@@ -16,6 +16,10 @@ Planned as 1.1.0: self-hosted sync, three-way merge and live sync, plus groups, 
 - Vector images: `image.insertSvg` checks SVG or SVGZ markup and stores it together with a PNG preview.
 - Shapes can be marked as highlighter shapes (`is_highlighter`); the flag is saved and synced. Highlighter rendering in exports follows later.
 - `.pcraft` files from the sibling project (0.9.6 and later) open with their draw order, groups and image SVGs.
+- PDF export copies pages of imported PDFs as they are (vector text and images, no re-rendering) and draws notes on top; only the objects those pages use are copied, so exporting a few pages of a large PDF stays small. Web, mail and in-document links whose target is exported are kept; other annotations, form fields and scripts are dropped. A source page that cannot be copied is rendered as before.
+- PDF export adds an outline entry for every bookmarked page, keeps the source PDF's page labels, and writes document info (notebook title plus the source PDF's author, subject, keywords and creator).
+- `export.pdf`, `export.png` and `export.svg` accept `scope` (`all`, `current`, `range` with `from`/`to`, `list` with `pages`); `split: true` writes one file per page (`name-01.pdf`, ...).
+- Vector images export as SVG inside SVG files and are rendered at twice their page size in PDF files.
 
 ### Changed
 - Content hash scheme 3 covers every synced field; clients and server negotiate it with the `x-drawcraft-hash-scheme` header, and DrawCraft 1.0 clients keep scheme 2. After the update, notebooks with images, reveal tapes or flashcards upload once; other unchanged notebooks stay in sync without an upload.
@@ -23,7 +27,9 @@ Planned as 1.1.0: self-hosted sync, three-way merge and live sync, plus groups, 
 - A notebook the server refuses as too large is set aside while the rest keeps syncing; it is retried after its next change.
 - Failed writes in web storage and desktop autosave retry after 1 s, doubling up to 32 s and resetting after a success, instead of a fixed delay.
 - Binary files keep new data in a length-prefixed container block that later versions can skip. Files without groups, draw order or vector images stay byte-identical to 1.0.0; files with them cannot be opened by DrawCraft 1.0.0. Highlighter shapes use a spare flag bit that 1.0.0 ignores.
-- Tests: three account-dialog test literals and several test fixtures in `ui`, `compose`, `format` and `sync-protocol` were extended with the new protocol and document fields (no behaviour change); the `.pcraft` and container-tag tests now also assert that draw order, groups and SVGs are kept.
+- Exports (PNG, SVG, PDF) draw highlighter strokes and highlighter shapes below ink with a multiply blend, as the canvas already does for strokes, and follow the stored draw order.
+- SVG export: the ink, text and shape groups are marked with `class` instead of `id`, because they can now repeat in draw order.
+- Tests: three account-dialog test literals and several test fixtures in `ui`, `compose`, `format` and `sync-protocol` were extended with the new protocol and document fields (no behaviour change); the `.pcraft` and container-tag tests now also assert that draw order, groups and SVGs are kept. The PDF-backdrop export test now expects the source page copied as vectors instead of a rendered image, because that behaviour changed.
 
 ### Fixed
 - Changes to images, reveal tapes and flashcards were never uploaded, because the content hash did not cover them.

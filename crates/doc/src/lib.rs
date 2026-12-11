@@ -7009,6 +7009,233 @@ impl PaperColor {
     }
 }
 
+/// One batch of a page's back-to-front paint order, produced by [`page_paint_steps`].
+///
+/// Indices point into the page's own `images`, `strokes`, `shapes` and `texts` lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PagePaintStep {
+    /// Images, lowest layer, in draw order.
+    Images(Vec<usize>),
+    /// Consecutive highlighter strokes (multiply blend, below all ink).
+    Highlighters(Vec<usize>),
+    /// A shape marked as highlighter (multiply blend, below all ink).
+    HighlighterShape(usize),
+    /// Consecutive ink strokes in the foreground layer.
+    InkRun(Vec<usize>),
+    /// A regular shape in the foreground layer.
+    Shape(usize),
+    /// A text box in the foreground layer.
+    Text(usize),
+}
+
+/// Sort key for one element inside its layer. Elements without an explicit `z_order` keep the
+/// 1.0 order (by kind, then by list position) and sit below every explicitly ordered element.
+type PaintRank = (u8, u64, u8, usize);
+
+fn paint_rank(z_order: u64, kind_tie: u8, index: usize) -> PaintRank {
+    if z_order == 0 {
+        (0, 0, kind_tie, index)
+    } else {
+        (1, z_order, kind_tie, index)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ForegroundKind {
+    Ink,
+    Text,
+    Shape,
+}
+
+/// Orders a page's elements back to front: images, then highlighters (strokes drawn with the
+/// highlighter pen and highlighter shapes), then ink, text and shapes. Inside each layer an
+/// explicit `z_order` wins; without one the 1.0 order is kept (ink below text below shapes).
+pub fn page_paint_steps<St, Sh, Tx, Im>(
+    strokes: &[St],
+    shapes: &[Sh],
+    texts: &[Tx],
+    images: &[Im],
+) -> Vec<PagePaintStep>
+where
+    St: std::borrow::Borrow<InkStroke>,
+    Sh: std::borrow::Borrow<GeometricShape>,
+    Tx: std::borrow::Borrow<TextItem>,
+    Im: std::borrow::Borrow<PageImage>,
+{
+    let mut steps = Vec::new();
+    if !images.is_empty() {
+        let mut ranked: Vec<_> = images
+            .iter()
+            .enumerate()
+            .map(|(idx, im)| (paint_rank(im.borrow().z_order, 0, idx), idx))
+            .collect();
+        ranked.sort_unstable_by_key(|entry| entry.0);
+        steps.push(PagePaintStep::Images(
+            ranked.into_iter().map(|(_, idx)| idx).collect(),
+        ));
+    }
+
+    let mut highlighters: Vec<(PaintRank, bool, usize)> = Vec::new();
+    let mut foreground: Vec<(PaintRank, ForegroundKind, usize)> =
+        Vec::with_capacity(strokes.len() + shapes.len() + texts.len());
+    for (idx, stroke) in strokes.iter().enumerate() {
+        let stroke = stroke.borrow();
+        if stroke.pen.kind == PenKind::Highlighter {
+            highlighters.push((paint_rank(stroke.z_order, 0, idx), false, idx));
+        } else {
+            foreground.push((paint_rank(stroke.z_order, 0, idx), ForegroundKind::Ink, idx));
+        }
+    }
+    for (idx, shape) in shapes.iter().enumerate() {
+        let shape = shape.borrow();
+        if shape.is_highlighter {
+            highlighters.push((paint_rank(shape.z_order, 1, idx), true, idx));
+        } else {
+            foreground.push((
+                paint_rank(shape.z_order, 2, idx),
+                ForegroundKind::Shape,
+                idx,
+            ));
+        }
+    }
+    for (idx, text) in texts.iter().enumerate() {
+        foreground.push((
+            paint_rank(text.borrow().z_order, 1, idx),
+            ForegroundKind::Text,
+            idx,
+        ));
+    }
+
+    highlighters.sort_unstable_by_key(|entry| entry.0);
+    let mut run = Vec::new();
+    for (_, is_shape, idx) in highlighters {
+        if is_shape {
+            if !run.is_empty() {
+                steps.push(PagePaintStep::Highlighters(std::mem::take(&mut run)));
+            }
+            steps.push(PagePaintStep::HighlighterShape(idx));
+        } else {
+            run.push(idx);
+        }
+    }
+    if !run.is_empty() {
+        steps.push(PagePaintStep::Highlighters(run));
+    }
+
+    foreground.sort_unstable_by_key(|entry| entry.0);
+    let mut run = Vec::new();
+    for (_, kind, idx) in foreground {
+        match kind {
+            ForegroundKind::Ink => run.push(idx),
+            ForegroundKind::Text | ForegroundKind::Shape => {
+                if !run.is_empty() {
+                    steps.push(PagePaintStep::InkRun(std::mem::take(&mut run)));
+                }
+                steps.push(match kind {
+                    ForegroundKind::Text => PagePaintStep::Text(idx),
+                    _ => PagePaintStep::Shape(idx),
+                });
+            }
+        }
+    }
+    if !run.is_empty() {
+        steps.push(PagePaintStep::InkRun(run));
+    }
+    steps
+}
+
+#[cfg(test)]
+mod paint_order_tests {
+    use super::*;
+
+    fn stroke(kind: PenKind, z_order: u64) -> InkStroke {
+        let pen = PenSettings {
+            kind,
+            ..PenSettings::default()
+        };
+        let mut s = InkStroke::new(StrokeId(1), pen, Vec::new(), Vec::new());
+        s.z_order = z_order;
+        s
+    }
+
+    fn shape(is_highlighter: bool, z_order: u64) -> GeometricShape {
+        GeometricShape {
+            is_highlighter,
+            z_order,
+            ..GeometricShape::default()
+        }
+    }
+
+    #[test]
+    fn without_draw_order_the_1_0_layering_is_kept_and_highlighters_go_below_ink() {
+        let strokes = vec![
+            stroke(PenKind::BallPen, 0),
+            stroke(PenKind::Highlighter, 0),
+            stroke(PenKind::BallPen, 0),
+        ];
+        let shapes = vec![shape(false, 0)];
+        let texts = vec![TextItem::default()];
+        let images = vec![PageImage::default(), PageImage::default()];
+        let steps = page_paint_steps(&strokes, &shapes, &texts, &images);
+        assert_eq!(
+            steps,
+            vec![
+                PagePaintStep::Images(vec![0, 1]),
+                PagePaintStep::Highlighters(vec![1]),
+                PagePaintStep::InkRun(vec![0, 2]),
+                PagePaintStep::Text(0),
+                PagePaintStep::Shape(0),
+            ]
+        );
+    }
+
+    #[test]
+    fn explicit_draw_order_interleaves_kinds_but_never_lifts_highlighters_over_ink() {
+        let strokes = vec![
+            stroke(PenKind::BallPen, 3),
+            stroke(PenKind::Highlighter, 9),
+            stroke(PenKind::BallPen, 1),
+        ];
+        let shapes = vec![shape(false, 2), shape(true, 8)];
+        let texts = vec![TextItem {
+            z_order: 4,
+            ..TextItem::default()
+        }];
+        let images = vec![
+            PageImage {
+                z_order: 2,
+                ..PageImage::default()
+            },
+            PageImage {
+                z_order: 1,
+                ..PageImage::default()
+            },
+        ];
+        let steps = page_paint_steps(&strokes, &shapes, &texts, &images);
+        assert_eq!(
+            steps,
+            vec![
+                PagePaintStep::Images(vec![1, 0]),
+                PagePaintStep::HighlighterShape(1),
+                PagePaintStep::Highlighters(vec![1]),
+                PagePaintStep::InkRun(vec![2]),
+                PagePaintStep::Shape(0),
+                PagePaintStep::InkRun(vec![0]),
+                PagePaintStep::Text(0),
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_page_has_no_steps() {
+        let none: [InkStroke; 0] = [];
+        let no_shapes: [GeometricShape; 0] = [];
+        let no_texts: [TextItem; 0] = [];
+        let no_images: [PageImage; 0] = [];
+        assert!(page_paint_steps(&none, &no_shapes, &no_texts, &no_images).is_empty());
+    }
+}
+
 #[cfg(test)]
 mod theme_contrast_tests {
     use super::*;

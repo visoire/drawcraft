@@ -7,9 +7,13 @@ use std::sync::Arc;
 
 use drawcraft_color::Color;
 use drawcraft_doc::{
-    Document, GeometricShape, InkStroke, NotebookPage, PageImage, PaperColor, PaperTemplate,
-    PenKind, TextItem, base64_encode_bytes,
+    Document, GeometricShape, InkStroke, NotebookPage, PageImage, PagePaintStep, PaperColor,
+    PaperTemplate, PdfPageBackdrop, PenKind, TextItem, base64_encode_bytes, page_paint_steps,
 };
+
+use crate::pdf_metadata::ExportedPage;
+use crate::pdf_passthrough::SourcePdf;
+use crate::pdf_writer::PdfWriter;
 use drawcraft_geom::{Point, Vec2, distance_to_segment, rdp_indices};
 use drawcraft_paint::outline::build_stroke_contour_with_flat_caps;
 use drawcraft_paint::{SpineNode, evaluate_spine};
@@ -609,11 +613,11 @@ fn format_svg_path_data(segs: &[PathSeg]) -> String {
     d
 }
 
-fn append_svg_strokes(out: &mut String, doc: &Document) {
-    let _ = writeln!(out, "  <g id=\"ink-strokes\">");
+fn append_svg_strokes<'a>(out: &mut String, strokes: impl Iterator<Item = &'a InkStroke>) {
+    let _ = writeln!(out, "  <g class=\"ink-strokes\">");
     let mut active_style: Option<([u8; 3], u16, bool)> = None;
 
-    for stroke in &doc.strokes {
+    for stroke in strokes {
         let (segs, color, alpha) = build_stroke_path(stroke);
         if segs.is_empty() {
             continue;
@@ -839,7 +843,7 @@ fn append_svg_text_run(
     }
 }
 
-fn append_svg_text(out: &mut String, doc: &Document) {
+fn append_svg_text_defs(out: &mut String, doc: &Document) {
     if doc.texts.is_empty() {
         return;
     }
@@ -861,8 +865,14 @@ fn append_svg_text(out: &mut String, doc: &Document) {
         @font-face{{font-family:DrawCraftText;font-style:italic;font-weight:700;src:url(data:font/ttf;base64,{font_bold_italic}) format('truetype');}}\
         </style></defs>"
     );
-    let _ = writeln!(out, "  <g id=\"page-text\">");
-    for item in &doc.texts {
+}
+
+fn append_svg_text_items(out: &mut String, page_width: u32, items: &[Arc<TextItem>]) {
+    if items.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "  <g class=\"page-text\">");
+    for item in items {
         let item = item.as_ref().sanitized();
         let color = item.color.sanitized();
         let font_family = svg_font_family(item.font);
@@ -907,7 +917,7 @@ fn append_svg_text(out: &mut String, doc: &Document) {
                 fmt_number(item.y)
             );
         }
-        let max_w = item.effective_max_width(doc.width);
+        let max_w = item.effective_max_width(page_width);
         let lines =
             drawcraft_doc::wrap_styled_text_lines_with(&item, max_w, |ch, ch_font, ch_size| {
                 export_approx_char_w_for(ch, ch_font, ch_size).max(1.0)
@@ -1020,7 +1030,7 @@ fn append_svg_shapes(out: &mut String, shapes: &[std::sync::Arc<GeometricShape>]
     }
     let _ = writeln!(
         out,
-        "  <g id=\"geometric-shapes\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\">"
+        "  <g class=\"geometric-shapes\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\">"
     );
     for item in shapes {
         let shape = item.as_ref().sanitized();
@@ -1069,9 +1079,14 @@ fn append_svg_shapes(out: &mut String, shapes: &[std::sync::Arc<GeometricShape>]
             ),
             None => String::new(),
         };
+        let blend_attr = if shape.is_highlighter {
+            " style=\"mix-blend-mode:multiply\""
+        } else {
+            ""
+        };
         let _ = writeln!(
             out,
-            "    <path d=\"{path}\"{fill_attr} stroke=\"{}\" stroke-width=\"{}\"{opacity}{dash_attr}/>",
+            "    <path d=\"{path}\"{fill_attr} stroke=\"{}\" stroke-width=\"{}\"{opacity}{dash_attr}{blend_attr}/>",
             color_hex(color),
             fmt_number(f64::from(shape.width))
         );
@@ -1079,17 +1094,43 @@ fn append_svg_shapes(out: &mut String, shapes: &[std::sync::Arc<GeometricShape>]
     let _ = writeln!(out, "  </g>");
 }
 
-fn append_svg_images(out: &mut String, images: &[Arc<PageImage>]) {
-    if images.is_empty() {
-        return;
+/// Embeds vector images as a separate SVG document inside `<image>`: its ids cannot clash
+/// with the page's, and viewers load such a document without scripts or external resources.
+/// The markup is checked again first; anything that fails falls back to the PNG preview.
+fn svg_image_href(image: &PageImage) -> Option<String> {
+    if image.png_bytes.is_empty() && image.svg_bytes.is_empty() {
+        return None;
     }
-    let _ = writeln!(out, "  <g id=\"page-images\">");
+    if image.is_svg()
+        && let Ok(info) = crate::svg::normalize_and_validate_svg(
+            &image.svg_bytes,
+            drawcraft_doc::MAX_IMAGE_SVG_BYTES,
+        )
+    {
+        return Some(format!(
+            "data:image/svg+xml;base64,{}",
+            base64_encode_bytes(&info.svg_bytes)
+        ));
+    }
+    (!image.png_bytes.is_empty()).then(|| {
+        format!(
+            "data:image/png;base64,{}",
+            base64_encode_bytes(&image.png_bytes)
+        )
+    })
+}
+
+fn append_svg_images<'a>(out: &mut String, images: impl Iterator<Item = &'a Arc<PageImage>>) {
+    let mut opened = false;
     for img in images {
         let clean = img.sanitized();
-        if clean.png_bytes.is_empty() {
+        let Some(href) = svg_image_href(&clean) else {
             continue;
+        };
+        if !opened {
+            let _ = writeln!(out, "  <g id=\"page-images\">");
+            opened = true;
         }
-        let b64 = base64_encode_bytes(&clean.png_bytes);
         let transform = if clean.angle_degrees.abs() > 1e-3 {
             let center = clean.center();
             format!(
@@ -1103,14 +1144,16 @@ fn append_svg_images(out: &mut String, images: &[Arc<PageImage>]) {
         };
         let _ = writeln!(
             out,
-            "    <image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,{b64}\"{transform}/>",
+            "    <image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" href=\"{href}\"{transform}/>",
             fmt_number(clean.x),
             fmt_number(clean.y),
             fmt_number(clean.width),
             fmt_number(clean.height),
         );
     }
-    let _ = writeln!(out, "  </g>");
+    if opened {
+        let _ = writeln!(out, "  </g>");
+    }
 }
 
 fn fmt_number(value: f64) -> String {
@@ -1225,10 +1268,33 @@ pub fn render_document_svg(doc: &Document) -> String {
     if !append_svg_pdf_backdrop(&mut out, doc) {
         append_svg_paper(&mut out, doc);
     }
-    append_svg_images(&mut out, &doc.images);
-    append_svg_strokes(&mut out, doc);
-    append_svg_text(&mut out, doc);
-    append_svg_shapes(&mut out, &doc.shapes);
+    append_svg_text_defs(&mut out, doc);
+    for step in page_paint_steps(&doc.strokes, &doc.shapes, &doc.texts, &doc.images) {
+        match step {
+            PagePaintStep::Images(indices) => {
+                append_svg_images(&mut out, indices.iter().filter_map(|&i| doc.images.get(i)));
+            }
+            PagePaintStep::Highlighters(indices) | PagePaintStep::InkRun(indices) => {
+                append_svg_strokes(
+                    &mut out,
+                    indices
+                        .iter()
+                        .filter_map(|&i| doc.strokes.get(i))
+                        .map(AsRef::as_ref),
+                );
+            }
+            PagePaintStep::HighlighterShape(idx) | PagePaintStep::Shape(idx) => {
+                append_svg_shapes(&mut out, doc.shapes.get(idx..=idx).unwrap_or_default());
+            }
+            PagePaintStep::Text(idx) => {
+                append_svg_text_items(
+                    &mut out,
+                    doc.width,
+                    doc.texts.get(idx..=idx).unwrap_or_default(),
+                );
+            }
+        }
+    }
     out.push_str("</svg>\n");
     out
 }
@@ -1244,7 +1310,7 @@ fn register_pdf_state(states: &mut Vec<(bool, u8)>, is_highlighter: bool, alpha:
     idx
 }
 
-fn pdf_compress_stream(raw: &[u8]) -> (&'static str, Vec<u8>) {
+pub(crate) fn pdf_compress_stream(raw: &[u8]) -> (&'static str, Vec<u8>) {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
     if encoder.write_all(raw).is_ok()
         && let Ok(compressed) = encoder.finish()
@@ -1664,7 +1730,7 @@ fn build_pdf_paper_xobject_stream(
     out.into_bytes()
 }
 
-struct PdfImageEntry {
+pub(crate) struct PdfImageEntry {
     xobj_name: String,
     obj_id: usize,
     smask_obj_id: Option<usize>,
@@ -1673,45 +1739,67 @@ struct PdfImageEntry {
     rgb_bytes: Vec<u8>,
     alpha_bytes: Option<Vec<u8>>,
     page_image: PageImage,
+    /// Index into the page's images; `None` for the page backdrop.
+    image_index: Option<usize>,
 }
 
-fn prepare_pdf_page_images(page: &NotebookPage, next_obj_id: &mut usize) -> Vec<PdfImageEntry> {
+/// Longest side, in pixels, of a vector image rasterized for PDF export.
+const PDF_SVG_MAX_DIM: u32 = 2400;
+
+/// Pixels of `image` as RGBA: vector images are rendered again at twice their page size (so
+/// they stay sharp in print), everything else uses the stored PNG.
+fn page_image_rgba(image: &PageImage) -> Option<(Vec<u8>, u32, u32)> {
+    if image.is_svg() {
+        let (target_w, target_h) = (image.width * 2.0, image.height * 2.0);
+        let longest = target_w.max(target_h).max(1.0);
+        let scale = (f64::from(PDF_SVG_MAX_DIM) / longest).min(1.0);
+        let px = |v: f64| (v * scale).round().clamp(1.0, f64::from(PDF_SVG_MAX_DIM)) as u32;
+        let (w, h) = (px(target_w), px(target_h));
+        if let Some(rgba) = crate::svg::render_svg_to_rgba_unmultiplied(&image.svg_bytes, w, h) {
+            return Some((rgba, w, h));
+        }
+    }
+    if image.png_bytes.is_empty() {
+        return None;
+    }
+    let decoded = image::load_from_memory(&image.png_bytes).ok()?.to_rgba8();
+    let (w, h) = (decoded.width(), decoded.height());
+    (w > 0 && h > 0).then(|| (decoded.into_raw(), w, h))
+}
+
+fn split_rgba(raw: &[u8]) -> (Vec<u8>, Option<Vec<u8>>) {
+    let pixel_count = raw.len() / 4;
+    let mut rgb = Vec::with_capacity(pixel_count.saturating_mul(3));
+    let mut alpha = Vec::with_capacity(pixel_count);
+    let mut transparent = false;
+    for px in raw.as_chunks::<4>().0 {
+        rgb.extend_from_slice(&px[0..3]);
+        alpha.push(px[3]);
+        transparent |= px[3] < 255;
+    }
+    (rgb, transparent.then_some(alpha))
+}
+
+/// Decodes the page's images. Object ids come from `next_obj_id` and can be replaced with
+/// [`assign_image_ids`].
+pub(crate) fn prepare_pdf_page_images(
+    page: &NotebookPage,
+    next_obj_id: &mut usize,
+) -> Vec<PdfImageEntry> {
     let mut entries = Vec::new();
     for (idx, image) in page.images.iter().enumerate() {
         let clean = image.sanitized();
-        if clean.png_bytes.is_empty() {
-            continue;
-        }
-        let Ok(decoded) = image::load_from_memory(&clean.png_bytes) else {
+        let Some((raw, w, h)) = page_image_rgba(&clean) else {
             continue;
         };
-        let rgba = decoded.to_rgba8();
-        let w = rgba.width();
-        let h = rgba.height();
-        if w == 0 || h == 0 {
-            continue;
-        }
-        let raw = rgba.as_raw();
-        let pixel_count = (w as usize).saturating_mul(h as usize);
-        let mut rgb_bytes = Vec::with_capacity(pixel_count.saturating_mul(3));
-        let mut has_transparency = false;
-        let mut alpha_bytes = Vec::with_capacity(pixel_count);
-        for px in raw.as_chunks::<4>().0 {
-            rgb_bytes.extend_from_slice(&px[0..3]);
-            alpha_bytes.push(px[3]);
-            if px[3] < 255 {
-                has_transparency = true;
-            }
-        }
+        let (rgb_bytes, alpha_bytes) = split_rgba(&raw);
         let obj_id = *next_obj_id;
         *next_obj_id += 1;
-        let smask_obj_id = if has_transparency {
-            let smask_id = *next_obj_id;
+        let smask_obj_id = alpha_bytes.as_ref().map(|_| {
+            let id = *next_obj_id;
             *next_obj_id += 1;
-            Some(smask_id)
-        } else {
-            None
-        };
+            id
+        });
         entries.push(PdfImageEntry {
             xobj_name: format!("Im{idx}"),
             obj_id,
@@ -1719,14 +1807,23 @@ fn prepare_pdf_page_images(page: &NotebookPage, next_obj_id: &mut usize) -> Vec<
             width: w,
             height: h,
             rgb_bytes,
-            alpha_bytes: has_transparency.then_some(alpha_bytes),
+            alpha_bytes,
             page_image: clean,
+            image_index: Some(idx),
         });
     }
     entries
 }
 
-fn append_pdf_images(out: &mut String, entries: &[PdfImageEntry]) {
+/// Gives every entry (and its soft mask) a fresh id from `w`.
+pub(crate) fn assign_image_ids(w: &mut PdfWriter, entries: &mut [PdfImageEntry]) {
+    for entry in entries {
+        entry.obj_id = w.alloc();
+        entry.smask_obj_id = entry.alpha_bytes.as_ref().map(|_| w.alloc());
+    }
+}
+
+fn append_pdf_images<'a>(out: &mut String, entries: impl Iterator<Item = &'a PdfImageEntry>) {
     for entry in entries {
         let img = &entry.page_image;
         let center = img.center();
@@ -1747,17 +1844,15 @@ fn append_pdf_images(out: &mut String, entries: &[PdfImageEntry]) {
     }
 }
 
-fn emit_pdf_image_objects(pdf: &mut Vec<u8>, offsets: &mut [usize], entries: &[PdfImageEntry]) {
+pub(crate) fn emit_image_entries(w: &mut PdfWriter, entries: &[PdfImageEntry]) {
     for entry in entries {
         if let (Some(smask_id), Some(alpha)) = (entry.smask_obj_id, &entry.alpha_bytes) {
-            offsets[smask_id] = pdf.len();
             let smask_extra = format!(
                 "/Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8 ",
                 entry.width, entry.height
             );
-            append_pdf_stream_object(pdf, smask_id, &smask_extra, alpha);
+            w.emit_stream(smask_id, &smask_extra, alpha);
         }
-        offsets[entry.obj_id] = pdf.len();
         let smask_ref = entry
             .smask_obj_id
             .map_or(String::new(), |id| format!("/SMask {id} 0 R "));
@@ -1765,237 +1860,96 @@ fn emit_pdf_image_objects(pdf: &mut Vec<u8>, offsets: &mut [usize], entries: &[P
             "/Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 {smask_ref}",
             entry.width, entry.height
         );
-        append_pdf_stream_object(pdf, entry.obj_id, &img_extra, &entry.rgb_bytes);
+        w.emit_stream(entry.obj_id, &img_extra, &entry.rgb_bytes);
     }
 }
 
-fn build_pdf_backdrop_entry(
-    page: &NotebookPage,
-    rendered: crate::pdf::RenderedPdfPage,
-    obj_id: usize,
-) -> PdfImageEntry {
-    let mut rgb_bytes = Vec::with_capacity(rendered.rgba.len() / 4 * 3);
-    for px in rendered.rgba.as_chunks::<4>().0 {
-        rgb_bytes.extend_from_slice(&px[..3]);
-    }
-    let page_w = f64::from(page.width.clamp(64, 8192));
-    let page_h = f64::from(page.height.clamp(64, 8192));
+fn backdrop_entry(page: &NotebookPage, raw: &[u8], width: u32, height: u32) -> PdfImageEntry {
+    let (rgb_bytes, alpha_bytes) = split_rgba(raw);
     PdfImageEntry {
         xobj_name: "Bg0".to_string(),
-        obj_id,
-        smask_obj_id: None,
-        width: rendered.width,
-        height: rendered.height,
+        obj_id: 0,
+        smask_obj_id: alpha_bytes.as_ref().map(|_| 0),
+        width,
+        height,
         rgb_bytes,
-        alpha_bytes: None,
+        alpha_bytes,
         page_image: PageImage {
-            x: 0.0,
-            y: 0.0,
-            width: page_w,
-            height: page_h,
-            angle_degrees: 0.0,
-            pixel_width: rendered.width,
-            pixel_height: rendered.height,
-            png_bytes: Arc::new(Vec::new()),
+            width: f64::from(page.width.clamp(64, 8192)),
+            height: f64::from(page.height.clamp(64, 8192)),
+            pixel_width: width,
+            pixel_height: height,
             ..Default::default()
         },
+        image_index: None,
     }
 }
 
-fn render_grouped_pdf_backdrops(
-    doc: &Document,
-    pages: &[NotebookPage],
-    next_obj_id: &mut usize,
-) -> Vec<Option<PdfImageEntry>> {
-    let mut entries: Vec<Option<PdfImageEntry>> =
-        std::iter::repeat_with(|| None).take(pages.len()).collect();
-    if !doc.pdf_documents.is_empty() {
-        struct PdfRenderRequest {
-            doc_page_idx: usize,
-            pdf_page: usize,
-            px_w: u32,
-            px_h: u32,
-            rot: u8,
-        }
-        let mut by_pdf: Vec<Vec<PdfRenderRequest>> =
-            (0..doc.pdf_documents.len()).map(|_| Vec::new()).collect();
-        for (doc_page_idx, page) in pages.iter().enumerate() {
-            if let Some(backdrop) = page.pdf_backdrop
-                && let Some(bucket) = by_pdf.get_mut(backdrop.pdf_index)
-            {
-                let rot = page.backdrop_rotation % 4;
-                let (req_w, req_h) = if rot.is_multiple_of(2) {
-                    (page.width, page.height)
-                } else {
-                    (page.height, page.width)
-                };
-                let (px_w, px_h) = fit_pdf_export_pixels(req_w, req_h, 2400);
-                bucket.push(PdfRenderRequest {
-                    doc_page_idx,
-                    pdf_page: backdrop.page_index,
-                    px_w,
-                    px_h,
+/// Renders the page's PDF page or custom image background as a full-page image, one page at
+/// a time so large documents never hold more than one rendered backdrop.
+fn render_page_backdrop(doc: &Document, page: &NotebookPage) -> Option<PdfImageEntry> {
+    let rot = page.backdrop_rotation % 4;
+    if let Some(backdrop) = page.pdf_backdrop
+        && let Some(src) = doc.pdf_documents.get(backdrop.pdf_index)
+    {
+        let (req_w, req_h) = if rot.is_multiple_of(2) {
+            (page.width, page.height)
+        } else {
+            (page.height, page.width)
+        };
+        let (px_w, px_h) = fit_pdf_export_pixels(req_w, req_h, 2400);
+        if let Ok(rendered) = crate::pdf::render_pdf_page_exact_rgba(
+            Arc::clone(&src.bytes),
+            backdrop.page_index,
+            px_w,
+            px_h,
+        ) {
+            let (raw, w, h) = if rot == 0 {
+                (rendered.rgba, rendered.width, rendered.height)
+            } else {
+                crate::rotate_rgba_quarter_turns(
+                    &rendered.rgba,
+                    rendered.width,
+                    rendered.height,
                     rot,
-                });
-            }
-        }
-
-        for (pdf_idx, items) in by_pdf.into_iter().enumerate() {
-            if items.is_empty() {
-                continue;
-            }
-            let Some(pdf_src) = doc.pdf_documents.get(pdf_idx) else {
-                continue;
+                )
             };
-            let requests: Vec<(usize, u32, u32)> =
-                items.iter().map(|r| (r.pdf_page, r.px_w, r.px_h)).collect();
-            let Ok(rendered_pages) =
-                crate::pdf::render_pdf_batch_exact_rgba(Arc::clone(&pdf_src.bytes), &requests)
-            else {
-                continue;
-            };
-            for (req, rendered_opt) in items.into_iter().zip(rendered_pages) {
-                let doc_page_idx = req.doc_page_idx;
-                let rot = req.rot;
-                if let Some(mut rendered) = rendered_opt {
-                    if !rot.is_multiple_of(4) {
-                        let (rot_rgba, rw, rh) = crate::rotate_rgba_quarter_turns(
-                            &rendered.rgba,
-                            rendered.width,
-                            rendered.height,
-                            rot,
-                        );
-                        rendered.rgba = rot_rgba;
-                        rendered.width = rw;
-                        rendered.height = rh;
-                    }
-                    let obj_id = *next_obj_id;
-                    *next_obj_id += 1;
-                    entries[doc_page_idx] = Some(build_pdf_backdrop_entry(
-                        &pages[doc_page_idx],
-                        rendered,
-                        obj_id,
-                    ));
-                }
-            }
+            let mut entry = backdrop_entry(page, &raw, w, h);
+            // A rendered PDF page is opaque.
+            entry.alpha_bytes = None;
+            entry.smask_obj_id = None;
+            return Some(entry);
         }
     }
-
-    for (doc_page_idx, page) in pages.iter().enumerate() {
-        if entries[doc_page_idx].is_some() {
-            continue;
-        }
-        let Some(img_idx) = page.custom_image_backdrop else {
-            continue;
-        };
-        let Some(tpl) = doc.image_templates.get(img_idx) else {
-            continue;
-        };
-        let Ok(decoded) = image::load_from_memory(&tpl.png_bytes) else {
-            continue;
-        };
-        let rgba_img = decoded.to_rgba8();
-        let (w, h) = (rgba_img.width(), rgba_img.height());
-        if w == 0 || h == 0 {
-            continue;
-        }
-        let rot = page.backdrop_rotation % 4;
-        let (raw, out_w, out_h) = if rot == 0 {
-            (rgba_img.into_raw(), w, h)
-        } else {
-            crate::rotate_rgba_quarter_turns(rgba_img.as_raw(), w, h, rot)
-        };
-        let obj_id = *next_obj_id;
-        *next_obj_id += 1;
-        let pixel_count = (out_w as usize).saturating_mul(out_h as usize);
-        let mut rgb_bytes = Vec::with_capacity(pixel_count.saturating_mul(3));
-        let mut alpha_bytes = Vec::with_capacity(pixel_count);
-        let mut has_transparency = false;
-        for px in raw.as_chunks::<4>().0 {
-            rgb_bytes.extend_from_slice(&px[0..3]);
-            alpha_bytes.push(px[3]);
-            if px[3] < 255 {
-                has_transparency = true;
-            }
-        }
-        let smask_obj_id = if has_transparency {
-            let id = *next_obj_id;
-            *next_obj_id += 1;
-            Some(id)
-        } else {
-            None
-        };
-        entries[doc_page_idx] = Some(PdfImageEntry {
-            xobj_name: "Bg0".to_string(),
-            obj_id,
-            smask_obj_id,
-            width: out_w,
-            height: out_h,
-            rgb_bytes,
-            alpha_bytes: has_transparency.then_some(alpha_bytes),
-            page_image: PageImage {
-                x: 0.0,
-                y: 0.0,
-                width: f64::from(page.width.clamp(64, 8192)),
-                height: f64::from(page.height.clamp(64, 8192)),
-                angle_degrees: 0.0,
-                pixel_width: out_w,
-                pixel_height: out_h,
-                png_bytes: Arc::new(Vec::new()),
-                ..Default::default()
-            },
-        });
+    let tpl = doc.image_templates.get(page.custom_image_backdrop?)?;
+    let decoded = image::load_from_memory(&tpl.png_bytes).ok()?.to_rgba8();
+    let (w, h) = (decoded.width(), decoded.height());
+    if w == 0 || h == 0 {
+        return None;
     }
-
-    entries
+    let (raw, out_w, out_h) = if rot == 0 {
+        (decoded.into_raw(), w, h)
+    } else {
+        crate::rotate_rgba_quarter_turns(decoded.as_raw(), w, h, rot)
+    };
+    Some(backdrop_entry(page, &raw, out_w, out_h))
 }
 
-fn prepare_pdf_page_entries(
-    doc: &Document,
-    pages: &[NotebookPage],
-    next_obj_id: &mut usize,
-) -> Vec<Vec<PdfImageEntry>> {
-    let backdrops = render_grouped_pdf_backdrops(doc, pages, next_obj_id);
-    let mut out = Vec::with_capacity(pages.len());
-    for (page, backdrop_opt) in pages.iter().zip(backdrops) {
-        let mut page_entries = Vec::new();
-        if let Some(bg) = backdrop_opt {
-            page_entries.push(bg);
-        }
-        page_entries.extend(prepare_pdf_page_images(page, next_obj_id));
-        out.push(page_entries);
-    }
-    out
-}
-
-fn build_pdf_page_stream(
-    page: &NotebookPage,
-    paper_xobj_name: &str,
-    images: &[PdfImageEntry],
-) -> (Vec<u8>, Vec<(bool, u8)>) {
-    let h = page.height.clamp(64, 8192);
-    let pt_h = f64::from(h) * 0.5;
-
-    let mut out = String::with_capacity(2048);
-    if !images.first().is_some_and(|e| e.xobj_name == "Bg0") {
-        let _ = writeln!(out, "/{paper_xobj_name} Do");
-    }
-    let _ = writeln!(out, "q 0.5 0 0 -0.5 0 {pt_h:.3} cm");
-    append_pdf_images(&mut out, images);
-
-    let mut states = Vec::new();
+fn append_pdf_strokes<'a>(
+    out: &mut String,
+    strokes: impl Iterator<Item = &'a Arc<InkStroke>>,
+    states: &mut Vec<(bool, u8)>,
+) {
     let mut active_gs: Option<usize> = None;
     let mut active_rgb: Option<[u8; 3]> = None;
-
-    for stroke in &page.strokes {
+    for stroke in strokes {
         let (segs, color, alpha) = build_stroke_path(stroke);
         if segs.is_empty() {
             continue;
         }
         let is_hi = stroke.pen.kind == PenKind::Highlighter;
         let needs_gs = is_hi || alpha < 0.995;
-        let next_gs = needs_gs.then(|| register_pdf_state(&mut states, is_hi, alpha));
-
+        let next_gs = needs_gs.then(|| register_pdf_state(states, is_hi, alpha));
         if next_gs != active_gs {
             if active_gs.is_some() {
                 out.push_str("Q\n");
@@ -2007,32 +1961,87 @@ fn build_pdf_page_stream(
             }
             active_gs = next_gs;
         }
-
         let [r, g, b, _] = color.to_rgba8();
-        let rgb_key = [r, g, b];
-        if active_rgb != Some(rgb_key) {
+        if active_rgb != Some([r, g, b]) {
             let _ = writeln!(out, "{} rg", color_rgb_pdf(color));
-            active_rgb = Some(rgb_key);
+            active_rgb = Some([r, g, b]);
         }
-        append_pdf_path(&mut out, &segs);
+        append_pdf_path(out, &segs);
     }
-
     if active_gs.is_some() {
         out.push_str("Q\n");
     }
-    append_pdf_text(&mut out, page.width, &page.texts, &mut states);
-    append_pdf_shapes(&mut out, &page.shapes, &mut states);
+}
+
+/// Draws the page backdrop entry (if any) and then every element in paint order, in page pixel
+/// space (y down). Returns the graphics states the content refers to.
+pub(crate) fn append_pdf_page_body(
+    out: &mut String,
+    page: &NotebookPage,
+    images: &[PdfImageEntry],
+) -> Vec<(bool, u8)> {
+    let mut states = Vec::new();
+    append_pdf_images(out, images.iter().filter(|e| e.image_index.is_none()));
+    for step in page_paint_steps(&page.strokes, &page.shapes, &page.texts, &page.images) {
+        match step {
+            PagePaintStep::Images(indices) => {
+                for idx in indices {
+                    append_pdf_images(out, images.iter().filter(|e| e.image_index == Some(idx)));
+                }
+            }
+            PagePaintStep::Highlighters(indices) | PagePaintStep::InkRun(indices) => {
+                append_pdf_strokes(
+                    out,
+                    indices.iter().filter_map(|&i| page.strokes.get(i)),
+                    &mut states,
+                );
+            }
+            PagePaintStep::HighlighterShape(idx) | PagePaintStep::Shape(idx) => {
+                append_pdf_shapes(
+                    out,
+                    page.shapes.get(idx..=idx).unwrap_or_default(),
+                    &mut states,
+                );
+            }
+            PagePaintStep::Text(idx) => {
+                append_pdf_text(
+                    out,
+                    page.width,
+                    page.texts.get(idx..=idx).unwrap_or_default(),
+                    &mut states,
+                );
+            }
+        }
+    }
+    states
+}
+
+fn build_pdf_page_stream(
+    page: &NotebookPage,
+    paper_xobj_name: &str,
+    images: &[PdfImageEntry],
+) -> (Vec<u8>, Vec<(bool, u8)>) {
+    let h = page.height.clamp(64, 8192);
+    let pt_h = f64::from(h) * 0.5;
+    let mut out = String::with_capacity(2048);
+    if !images.iter().any(|e| e.image_index.is_none()) {
+        let _ = writeln!(out, "/{paper_xobj_name} Do");
+    }
+    let _ = writeln!(out, "q 0.5 0 0 -0.5 0 {pt_h:.3} cm");
+    let states = append_pdf_page_body(&mut out, page, images);
     out.push_str("Q\n");
     (out.into_bytes(), states)
 }
 
-fn format_pdf_resources(
+pub(crate) fn format_pdf_resources(
     states: &[(bool, u8)],
-    paper_xobj_name: &str,
-    paper_obj_id: usize,
+    paper: Option<(&str, usize)>,
     images: &[PdfImageEntry],
 ) -> String {
-    let mut res = format!("<< /XObject << /{paper_xobj_name} {paper_obj_id} 0 R");
+    let mut res = String::from("<< /XObject <<");
+    if let Some((name, id)) = paper {
+        let _ = write!(res, " /{name} {id} 0 R");
+    }
     for entry in images {
         let _ = write!(res, " /{} {} 0 R", entry.xobj_name, entry.obj_id);
     }
@@ -2054,17 +2063,6 @@ fn format_pdf_resources(
     res
 }
 
-fn append_pdf_stream_object(pdf: &mut Vec<u8>, obj_id: usize, dict_extra: &str, raw_stream: &[u8]) {
-    let (filter_entry, encoded) = pdf_compress_stream(raw_stream);
-    let header = format!(
-        "{obj_id} 0 obj\n<< {dict_extra}{filter_entry}/Length {} >>\nstream\n",
-        encoded.len()
-    );
-    pdf.extend_from_slice(header.as_bytes());
-    pdf.extend_from_slice(&encoded);
-    pdf.extend_from_slice(b"\nendstream\nendobj\n");
-}
-
 #[derive(Clone, Copy, PartialEq)]
 struct PaperTemplateKey {
     w: u32,
@@ -2073,133 +2071,170 @@ struct PaperTemplateKey {
     color: PaperColor,
 }
 
-/// Exports every page in `doc` as a self-contained pure-Rust multi-page PDF 1.4 byte vector
-/// with shared paper Form XObjects, smooth Cubic Bezier stroke outlines, and FlateDecode streams.
-pub fn export_notebook_pdf(doc: &Document) -> Vec<u8> {
-    let pages = doc.resolved_pages();
-    export_notebook_pdf_slice(doc, &pages)
+/// Paper templates already written, shared by every page that uses the same paper.
+struct PaperCache {
+    entries: Vec<(PaperTemplateKey, usize)>,
 }
 
-/// Exports only the requested 0-based `page_indices` from `doc` as a multi-page PDF 1.4 byte vector.
-/// Out-of-bounds or duplicate indices are ignored; empty selections fall back to all pages.
-pub fn export_notebook_pdf_pages(doc: &Document, page_indices: &[usize]) -> Vec<u8> {
-    let all_pages = doc.resolved_pages();
-    if page_indices.is_empty() {
-        return export_notebook_pdf_slice(doc, &all_pages);
-    }
-    let mut seen = std::collections::HashSet::new();
-    let mut selected = Vec::with_capacity(page_indices.len().min(all_pages.len()));
-    for &idx in page_indices {
-        if idx < all_pages.len() && seen.insert(idx) {
-            selected.push(all_pages[idx].clone());
-        }
-    }
-    if selected.is_empty() {
-        return export_notebook_pdf_slice(doc, &all_pages);
-    }
-    export_notebook_pdf_slice(doc, &selected)
-}
-
-fn export_notebook_pdf_slice(doc: &Document, pages: &[NotebookPage]) -> Vec<u8> {
-    let page_count = pages.len();
-
-    let mut template_keys: Vec<PaperTemplateKey> = Vec::new();
-    let mut page_template_idx = Vec::with_capacity(page_count);
-    for page in pages {
+impl PaperCache {
+    fn get_or_emit(&mut self, w: &mut PdfWriter, page: &NotebookPage) -> (String, usize) {
         let key = PaperTemplateKey {
             w: page.width.clamp(64, 8192),
             h: page.height.clamp(64, 8192),
             template: page.paper_template,
             color: page.paper_color,
         };
-        let idx = if let Some(pos) = template_keys.iter().position(|k| *k == key) {
-            pos
-        } else {
-            let pos = template_keys.len();
-            template_keys.push(key);
-            pos
-        };
-        page_template_idx.push(idx);
-    }
-
-    let first_template_obj = 3usize;
-    let first_page_obj = first_template_obj + template_keys.len();
-    let mut next_extra_obj = first_page_obj + page_count * 2;
-    let page_images = prepare_pdf_page_entries(doc, pages, &mut next_extra_obj);
-    let total_objs = next_extra_obj - 1;
-    let mut offsets = vec![0usize; total_objs + 1];
-
-    let mut pdf = Vec::with_capacity(page_count * 2048);
-    pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n%DrawCraft\n");
-
-    offsets[1] = pdf.len();
-    pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-
-    let mut kids = String::new();
-    for i in 0..page_count {
-        let page_obj_id = first_page_obj + i * 2;
-        if i > 0 {
-            kids.push(' ');
+        if let Some(pos) = self.entries.iter().position(|(k, _)| *k == key) {
+            return (format!("P{pos}"), self.entries[pos].1);
         }
-        let _ = write!(kids, "{page_obj_id} 0 R");
-    }
-    offsets[2] = pdf.len();
-    let pages_obj =
-        format!("2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {page_count} >>\nendobj\n");
-    pdf.extend_from_slice(pages_obj.as_bytes());
-
-    for (t_idx, key) in template_keys.iter().enumerate() {
-        let obj_id = first_template_obj + t_idx;
-        offsets[obj_id] = pdf.len();
+        let id = w.alloc();
         let pt_w = f64::from(key.w) * 0.5;
         let pt_h = f64::from(key.h) * 0.5;
         let stream = build_pdf_paper_xobject_stream(key.w, key.h, key.template, key.color);
         let extra = format!(
             "/Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 {pt_w:.2} {pt_h:.2}] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >> "
         );
-        append_pdf_stream_object(&mut pdf, obj_id, &extra, &stream);
+        w.emit_stream(id, &extra, &stream);
+        self.entries.push((key, id));
+        (format!("P{}", self.entries.len() - 1), id)
     }
+}
 
-    for (i, page) in pages.iter().enumerate() {
-        let page_obj_id = first_page_obj + i * 2;
-        let content_obj_id = page_obj_id + 1;
-        let t_idx = page_template_idx[i];
-        let paper_obj_id = first_template_obj + t_idx;
-        let paper_name = format!("P{t_idx}");
-
-        let (stream, states) = build_pdf_page_stream(page, &paper_name, &page_images[i]);
-        let resources = format_pdf_resources(&states, &paper_name, paper_obj_id, &page_images[i]);
-        let pt_w = f64::from(page.width.clamp(64, 8192)) * 0.5;
-        let pt_h = f64::from(page.height.clamp(64, 8192)) * 0.5;
-
-        offsets[page_obj_id] = pdf.len();
-        let page_dict = format!(
-            "{page_obj_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pt_w:.2} {pt_h:.2}] /Resources {resources} /Contents {content_obj_id} 0 R >>\nendobj\n"
-        );
-        pdf.extend_from_slice(page_dict.as_bytes());
-
-        offsets[content_obj_id] = pdf.len();
-        append_pdf_stream_object(&mut pdf, content_obj_id, "", &stream);
-    }
-
-    for entries in &page_images {
-        emit_pdf_image_objects(&mut pdf, &mut offsets, entries);
-    }
-
-    let xref_offset = pdf.len();
-    let xref_head = format!("xref\n0 {}\n0000000000 65535 f \n", total_objs + 1);
-    pdf.extend_from_slice(xref_head.as_bytes());
-    for &off in offsets.iter().skip(1) {
-        let entry = format!("{off:010} 00000 n \n");
-        pdf.extend_from_slice(entry.as_bytes());
-    }
-    let trailer = format!(
-        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
-        total_objs + 1
+/// Composes `page` from paper (or a rendered backdrop), images and notes.
+fn emit_composed_page(
+    w: &mut PdfWriter,
+    doc: &Document,
+    page: &NotebookPage,
+    page_id: usize,
+    pages_id: usize,
+    papers: &mut PaperCache,
+) {
+    let (paper_name, paper_id) = papers.get_or_emit(w, page);
+    let mut images: Vec<PdfImageEntry> = render_page_backdrop(doc, page).into_iter().collect();
+    images.extend(prepare_pdf_page_images(page, &mut 0));
+    assign_image_ids(w, &mut images);
+    let (stream, states) = build_pdf_page_stream(page, &paper_name, &images);
+    let resources = format_pdf_resources(&states, Some((&paper_name, paper_id)), &images);
+    let content_id = w.alloc();
+    w.emit_stream(content_id, "", &stream);
+    emit_image_entries(w, &images);
+    let pt_w = f64::from(page.width.clamp(64, 8192)) * 0.5;
+    let pt_h = f64::from(page.height.clamp(64, 8192)) * 0.5;
+    let dict = format!(
+        "<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {pt_w:.2} {pt_h:.2}] /Resources {resources} /Contents {content_id} 0 R >>"
     );
-    pdf.extend_from_slice(trailer.as_bytes());
+    w.emit_raw(page_id, dict.as_bytes());
+}
 
-    pdf
+/// Exports every page in `doc` as a multi-page PDF 1.4. Pages backed by an imported PDF keep
+/// that PDF's own vector content; notes are drawn on top.
+pub fn export_notebook_pdf(doc: &Document) -> Vec<u8> {
+    let all: Vec<usize> = (0..doc.page_count().max(1)).collect();
+    export_pdf_page_list(doc, &all)
+}
+
+/// Exports only the requested 0-based `page_indices` from `doc`, in the given order.
+/// Out-of-bounds or duplicate indices are ignored; empty selections fall back to all pages.
+/// Only the selected pages are read, and only the objects they use are copied from source PDFs.
+pub fn export_notebook_pdf_pages(doc: &Document, page_indices: &[usize]) -> Vec<u8> {
+    let count = doc.page_count().max(1);
+    let mut seen = std::collections::HashSet::new();
+    let selected: Vec<usize> = page_indices
+        .iter()
+        .copied()
+        .filter(|&idx| idx < count && seen.insert(idx))
+        .collect();
+    if selected.is_empty() {
+        return export_notebook_pdf(doc);
+    }
+    export_pdf_page_list(doc, &selected)
+}
+
+fn open_sources(
+    doc: &Document,
+    backdrops: &[Option<PdfPageBackdrop>],
+    page_ids: &[usize],
+) -> Vec<SourcePdf> {
+    let mut order: Vec<usize> = Vec::new();
+    for backdrop in backdrops.iter().flatten() {
+        if !order.contains(&backdrop.pdf_index) {
+            order.push(backdrop.pdf_index);
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|pdf_index| {
+            let bytes = Arc::clone(&doc.pdf_documents.get(pdf_index)?.bytes);
+            let exported: Vec<(usize, usize)> = backdrops
+                .iter()
+                .zip(page_ids)
+                .filter_map(|(b, &id)| {
+                    b.filter(|b| b.pdf_index == pdf_index)
+                        .map(|b| (b.page_index, id))
+                })
+                .collect();
+            SourcePdf::open(pdf_index, bytes, &exported)
+        })
+        .collect()
+}
+
+fn export_pdf_page_list(doc: &Document, indices: &[usize]) -> Vec<u8> {
+    let mut w = PdfWriter::new();
+    let catalog_id = w.alloc();
+    let pages_id = w.alloc();
+    let page_ids: Vec<usize> = indices.iter().map(|_| w.alloc()).collect();
+    let backdrops: Vec<Option<PdfPageBackdrop>> = indices
+        .iter()
+        .map(|&i| doc.with_resolved_page(i, |p| p.pdf_backdrop).flatten())
+        .collect();
+    let sources = open_sources(doc, &backdrops, &page_ids);
+    let mut papers = PaperCache {
+        entries: Vec::new(),
+    };
+    let mut exported = Vec::with_capacity(indices.len());
+    for (pos, (&doc_index, &page_id)) in indices.iter().zip(&page_ids).enumerate() {
+        let Some(page) = doc.with_resolved_page(doc_index, Clone::clone) else {
+            continue;
+        };
+        let source = backdrops[pos].and_then(|b| {
+            let src_pos = sources.iter().position(|s| s.pdf_index == b.pdf_index)?;
+            Some((src_pos, b))
+        });
+        let passed_through = source.is_some_and(|(src_pos, backdrop)| {
+            crate::pdf_passthrough::try_emit_page(
+                &mut w,
+                &sources[src_pos],
+                page_id,
+                pages_id,
+                &page,
+                backdrop,
+            )
+            .is_ok()
+        });
+        if !passed_through {
+            emit_composed_page(&mut w, doc, &page, page_id, pages_id, &mut papers);
+        }
+        exported.push(ExportedPage {
+            page_id,
+            doc_index,
+            bookmarked: page.bookmarked,
+            source: source.map(|(src_pos, b)| (src_pos, b.page_index)),
+        });
+    }
+
+    let kids: Vec<String> = exported
+        .iter()
+        .map(|p| format!("{} 0 R", p.page_id))
+        .collect();
+    let pages_obj = format!(
+        "<< /Type /Pages /Kids [{}] /Count {} >>",
+        kids.join(" "),
+        kids.len()
+    );
+    w.emit_raw(pages_id, pages_obj.as_bytes());
+    crate::pdf_metadata::emit_catalog(&mut w, catalog_id, pages_id, &exported, &sources);
+    let info_id = crate::pdf_metadata::emit_info(&mut w, doc, &sources);
+    w.finish(catalog_id, Some(info_id))
 }
 
 #[cfg(test)]
@@ -2470,10 +2505,13 @@ mod tests {
         assert!(svg.contains("id=\"pdf-backdrop\""));
         assert!(svg.contains("data:image/png;base64,"));
 
+        // The PDF-backed page is copied as vectors instead of being rendered into an image.
         let exported_pdf = export_notebook_pdf(&doc);
         let text = String::from_utf8_lossy(&exported_pdf);
-        assert!(text.contains("/Bg0"));
-        assert!(text.contains("/Type /XObject /Subtype /Image"));
+        assert!(text.contains("0 1 0 rg 0 0 100 100 re f"));
+        assert!(!text.contains("/Bg0"));
+        assert!(!text.contains("/Subtype /Image"));
+        assert!(text.contains("/Count 2"));
     }
 
     #[test]

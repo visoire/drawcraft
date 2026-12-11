@@ -1235,6 +1235,12 @@ struct SaveOrExportParams {
     #[serde(default)]
     pages: Option<Vec<usize>>,
     in_memory: Option<bool>,
+    /// Export scope: `all`, `current`, `range` (`from`..=`to`, 0-based) or `list` (`pages`).
+    scope: Option<String>,
+    from: Option<usize>,
+    to: Option<usize>,
+    /// Write one file per page (`<name>-<page>.<ext>`).
+    split: Option<bool>,
 }
 
 /// Target placement when importing a PDF file.
@@ -5363,13 +5369,133 @@ fn resolve_page_snapshot(
         .ok_or_else(|| invalid(id, "page index out of bounds"))
 }
 
+/// Resolves which pages an export covers. Without `scope`, PDF exports take `pages` or every
+/// page and image exports take `page` or the active page, as in 1.0.
+fn export_page_selection(
+    session: &Session,
+    id: &str,
+    p: &SaveOrExportParams,
+    whole_notebook_by_default: bool,
+) -> Result<Vec<usize>, EngineError> {
+    let count = session.doc.page_count().max(1);
+    let active = session.doc.active_page_index();
+    match p.scope.as_deref() {
+        None if whole_notebook_by_default => match p.pages.as_deref() {
+            Some(raw) => validate_page_selection_ordered(id, raw, count),
+            None => Ok((0..count).collect()),
+        },
+        None => {
+            let idx = p.page.unwrap_or(active);
+            if idx >= count {
+                return Err(invalid(id, "page index out of bounds"));
+            }
+            Ok(vec![idx])
+        }
+        Some("all") => Ok((0..count).collect()),
+        Some("current") => Ok(vec![active]),
+        Some("range") => {
+            let (Some(from), Some(to)) = (p.from, p.to) else {
+                return Err(invalid(id, "scope `range` needs `from` and `to`"));
+            };
+            if from > to || to >= count {
+                return Err(invalid(
+                    id,
+                    format!("range {from}..={to} is outside the notebook's {count} pages"),
+                ));
+            }
+            Ok((from..=to).collect())
+        }
+        Some("list") => {
+            validate_page_selection_ordered(id, p.pages.as_deref().unwrap_or(&[]), count)
+        }
+        Some(other) => Err(invalid(
+            id,
+            format!("unknown scope `{other}`; use all, current, range or list"),
+        )),
+    }
+}
+
+/// `notes.pdf` + page 4 of 120 -> `notes-004.pdf`.
+fn split_export_path(
+    id: &str,
+    base: Option<&str>,
+    page: usize,
+    page_count: usize,
+) -> Result<String, EngineError> {
+    let raw = base.ok_or_else(|| invalid(id, "provide output `path` or set `in_memory: true`"))?;
+    let path = Path::new(raw.trim());
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| invalid(id, "file path must include a valid file name"))?;
+    let width = page_count.max(1).to_string().len();
+    let name = match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) => format!("{stem}-{:0width$}.{ext}", page + 1),
+        None => format!("{stem}-{:0width$}", page + 1),
+    };
+    Ok(path.with_file_name(name).to_string_lossy().into_owned())
+}
+
+/// Writes one file per page (or only measures them with `in_memory`).
+fn export_split(
+    session: &mut Session,
+    id: &str,
+    p: &SaveOrExportParams,
+    pages: &[usize],
+    format: &str,
+    render: impl Fn(&Session, usize) -> Result<Vec<u8>, EngineError>,
+) -> Result<Value, EngineError> {
+    let page_count = session.doc.page_count().max(1);
+    let mut files = Vec::with_capacity(pages.len());
+    let mut total = 0usize;
+    for &page in pages {
+        let bytes = render(session, page)?;
+        total += bytes.len();
+        if p.in_memory == Some(true) {
+            files.push(json!({ "page": page, "bytes": bytes.len() }));
+        } else {
+            let path = split_export_path(id, p.path.as_deref(), page, page_count)?;
+            let written = write_export_bytes(id, Some(&path), &bytes)?;
+            files.push(json!({ "page": page, "path": written, "bytes": bytes.len() }));
+        }
+    }
+    session.last_export_status = Some(format!("Exported {} {format} files.", files.len()));
+    Ok(json!({ "files": files, "pageCount": pages.len(), "bytes": total }))
+}
+
+fn render_page_png(session: &Session, id: &str, page: usize) -> Result<Vec<u8>, EngineError> {
+    let page_doc = resolve_page_snapshot(session, id, Some(page))?;
+    render_document(&page_doc, None)
+        .encode_png()
+        .map_err(|err| invalid(id, format!("PNG encoding failed: {err}")))
+}
+
+fn single_page_or_split(
+    id: &str,
+    p: &SaveOrExportParams,
+    pages: &[usize],
+    format: &str,
+) -> Result<(), EngineError> {
+    if pages.len() > 1 && p.split != Some(true) {
+        return Err(invalid(
+            id,
+            format!("a {format} file holds one page; set `split: true` to write one file per page"),
+        ));
+    }
+    Ok(())
+}
+
 fn cmd_export_png(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: SaveOrExportParams = parse_optional_params(id, params)?;
-    let page_doc = resolve_page_snapshot(session, id, p.page)?;
-    let surface = render_document(&page_doc, None);
-    let png = surface
-        .encode_png()
-        .map_err(|err| invalid(id, format!("PNG encoding failed: {err}")))?;
+    let pages = export_page_selection(session, id, &p, false)?;
+    single_page_or_split(id, &p, &pages, "PNG")?;
+    if p.split == Some(true) {
+        return export_split(session, id, &p, &pages, "PNG", |s, page| {
+            render_page_png(s, id, page)
+        });
+    }
+    let png = render_page_png(session, id, pages.first().copied().unwrap_or(0))?;
     if p.in_memory == Some(true) {
         session.last_export_status = Some(format!("Rendered PNG ({} bytes).", png.len()));
         return Ok(json!({ "bytes": png.len(), "pageCount": 1 }));
@@ -5381,7 +5507,15 @@ fn cmd_export_png(session: &mut Session, id: &str, params: &Value) -> Result<Val
 
 fn cmd_export_svg(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: SaveOrExportParams = parse_optional_params(id, params)?;
-    let page_doc = resolve_page_snapshot(session, id, p.page)?;
+    let pages = export_page_selection(session, id, &p, false)?;
+    single_page_or_split(id, &p, &pages, "SVG")?;
+    if p.split == Some(true) {
+        return export_split(session, id, &p, &pages, "SVG", |s, page| {
+            let page_doc = resolve_page_snapshot(s, id, Some(page))?;
+            Ok(render_document_svg(&page_doc).into_bytes())
+        });
+    }
+    let page_doc = resolve_page_snapshot(session, id, pages.first().copied())?;
     let svg = render_document_svg(&page_doc);
     if p.in_memory == Some(true) {
         session.last_export_status = Some(format!("Rendered SVG ({} bytes).", svg.len()));
@@ -5394,16 +5528,14 @@ fn cmd_export_svg(session: &mut Session, id: &str, params: &Value) -> Result<Val
 
 fn cmd_export_pdf(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: SaveOrExportParams = parse_optional_params(id, params)?;
-    let (pdf, page_count) = match p.pages {
-        Some(ref raw_pages) => {
-            let ordered = validate_page_selection_ordered(id, raw_pages, session.doc.page_count())?;
-            (
-                export_notebook_pdf_pages(&session.doc, &ordered),
-                ordered.len(),
-            )
-        }
-        None => (export_notebook_pdf(&session.doc), session.doc.page_count()),
-    };
+    let pages = export_page_selection(session, id, &p, true)?;
+    if p.split == Some(true) {
+        return export_split(session, id, &p, &pages, "PDF", |s, page| {
+            Ok(export_notebook_pdf_pages(&s.doc, &[page]))
+        });
+    }
+    let pdf = export_notebook_pdf_pages(&session.doc, &pages);
+    let page_count = pages.len();
     if p.in_memory == Some(true) {
         session.last_export_status = Some(format!(
             "Generated {page_count}-page PDF ({} bytes).",

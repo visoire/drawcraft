@@ -691,6 +691,91 @@ fn refresh_live_preview(live: &mut LiveStroke) {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod export_scope_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn five_page_session() -> Session {
+        let mut s = Session::default();
+        for _ in 0..4 {
+            s.execute("page.add", &json!({})).unwrap();
+        }
+        assert_eq!(s.doc.page_count(), 5);
+        s
+    }
+
+    #[test]
+    fn pdf_scope_selects_all_current_range_or_list() {
+        let mut s = five_page_session();
+        for (params, expected) in [
+            (json!({ "in_memory": true }), 5),
+            (json!({ "in_memory": true, "scope": "all" }), 5),
+            (json!({ "in_memory": true, "scope": "current" }), 1),
+            (
+                json!({ "in_memory": true, "scope": "range", "from": 1, "to": 3 }),
+                3,
+            ),
+            (
+                json!({ "in_memory": true, "scope": "list", "pages": [4, 0] }),
+                2,
+            ),
+            (json!({ "in_memory": true, "pages": [2] }), 1),
+        ] {
+            let out = s.execute("export.pdf", &params).unwrap();
+            assert_eq!(out["pageCount"], expected, "{params}");
+        }
+    }
+
+    #[test]
+    fn invalid_scopes_are_rejected() {
+        let mut s = five_page_session();
+        for params in [
+            json!({ "in_memory": true, "scope": "range", "from": 3, "to": 1 }),
+            json!({ "in_memory": true, "scope": "range", "from": 0, "to": 5 }),
+            json!({ "in_memory": true, "scope": "range", "from": 0 }),
+            json!({ "in_memory": true, "scope": "list", "pages": [] }),
+            json!({ "in_memory": true, "scope": "everything" }),
+            json!({ "in_memory": true, "scope": "all" }),
+        ] {
+            let cmd = if params["scope"] == "all" {
+                "export.png"
+            } else {
+                "export.pdf"
+            };
+            assert!(s.execute(cmd, &params).is_err(), "{cmd} {params}");
+        }
+    }
+
+    #[test]
+    fn split_writes_one_numbered_file_per_page() {
+        let mut s = five_page_session();
+        let dir = std::env::temp_dir().join(format!("dc-export-split-{}", std::process::id()));
+        let base = dir.join("notes.svg");
+        let out = s
+            .execute(
+                "export.svg",
+                &json!({ "scope": "range", "from": 2, "to": 3, "split": true,
+                         "path": base.to_string_lossy() }),
+            )
+            .unwrap();
+        assert_eq!(out["pageCount"], 2);
+        assert!(dir.join("notes-3.svg").is_file());
+        assert!(dir.join("notes-4.svg").is_file());
+        assert!(!dir.join("notes-2.svg").exists());
+
+        let pdfs = s
+            .execute(
+                "export.pdf",
+                &json!({ "scope": "all", "split": true, "in_memory": true }),
+            )
+            .unwrap();
+        assert_eq!(pdfs["files"].as_array().unwrap().len(), 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod group_and_svg_command_tests {
     use super::*;
     use serde_json::{Value, json};
