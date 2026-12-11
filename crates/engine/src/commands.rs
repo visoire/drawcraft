@@ -27,10 +27,10 @@ use drawcraft_doc::{
     SavedElement, ShapeKind, ShapeLineStyle, SmoothingConfig, StabilizationPreset, StabilizerMode,
     StrokeId, StrokeSample, StyleFavorite, StylusButtonAction, StylusButtonConfig, TextAlignment,
     TextFont, TextItem, TextSpan, UiTheme, base64_decode_bytes_unbounded,
-    base64_decode_bytes_with_limit, folder_path_suffix, sanitize_folder_path,
-    sanitize_library_folders, sanitize_link_url, sanitize_notebook_tag, sanitize_notebook_tags,
-    sanitize_notebook_title, sanitize_palette_name, sanitize_pdf_name, sanitize_preset_description,
-    sanitize_preset_id, sanitize_preset_name, sanitize_template_id,
+    base64_decode_bytes_with_limit, folder_path_suffix, normalize_sticker_folder,
+    sanitize_folder_path, sanitize_library_folders, sanitize_link_url, sanitize_notebook_tag,
+    sanitize_notebook_tags, sanitize_notebook_title, sanitize_palette_name, sanitize_pdf_name,
+    sanitize_preset_description, sanitize_preset_id, sanitize_preset_name, sanitize_template_id,
 };
 use drawcraft_format::{
     PackagedTrashEntry, WorkspacePackage, load_document, load_document_bytes, load_package_bytes,
@@ -482,6 +482,46 @@ const COMMANDS: &[CommandSpec] = &[
         id: "element.delete",
         label: "Delete Saved Element",
         description: "Remove a user-saved sticker or element from the library",
+    },
+    CommandSpec {
+        id: "element.rename",
+        label: "Rename Sticker",
+        description: "Give a user-saved sticker a new name",
+    },
+    CommandSpec {
+        id: "element.setFolder",
+        label: "Move Sticker to Folder",
+        description: "Put a user-saved sticker into a sticker folder, or back to the top level",
+    },
+    CommandSpec {
+        id: "element.folderCreate",
+        label: "New Sticker Folder",
+        description: "Create a sticker folder; parent folders are created too",
+    },
+    CommandSpec {
+        id: "element.folderRename",
+        label: "Rename Sticker Folder",
+        description: "Rename or move a sticker folder together with its subfolders and stickers",
+    },
+    CommandSpec {
+        id: "element.folderDelete",
+        label: "Delete Sticker Folder",
+        description: "Delete a sticker folder; its stickers move up a level unless they are deleted too",
+    },
+    CommandSpec {
+        id: "element.exportPack",
+        label: "Export Sticker Pack",
+        description: "Write user stickers and their folders to a .dcraftstickers file",
+    },
+    CommandSpec {
+        id: "element.importPack",
+        label: "Import Sticker Pack",
+        description: "Add the stickers and folders of a sticker pack, skipping ones already in the library",
+    },
+    CommandSpec {
+        id: "sync.setPreferenceSync",
+        label: "Preference Sync Options",
+        description: "Choose whether this device takes appearance and toolbar settings from other devices",
     },
     CommandSpec {
         id: "styleFavorite.save",
@@ -1387,6 +1427,14 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "element.save" => cmd_element_save(session, id, params),
         "element.place" => cmd_element_place(session, id, params),
         "element.delete" => cmd_element_delete(session, id, params),
+        "element.rename" => crate::stickers::cmd_rename(session, id, params),
+        "element.setFolder" => crate::stickers::cmd_set_folder(session, id, params),
+        "element.folderCreate" => crate::stickers::cmd_folder_create(session, id, params),
+        "element.folderRename" => crate::stickers::cmd_folder_rename(session, id, params),
+        "element.folderDelete" => crate::stickers::cmd_folder_delete(session, id, params),
+        "element.exportPack" => crate::stickers::cmd_export_pack(session, id, params),
+        "element.importPack" => crate::stickers::cmd_import_pack(session, id, params),
+        "sync.setPreferenceSync" => crate::stickers::cmd_preference_sync(session, id, params),
         "styleFavorite.save" => cmd_style_favorite_save(session, id, params),
         "styleFavorite.apply" => cmd_style_favorite_apply(session, id, params),
         "styleFavorite.delete" => cmd_style_favorite_delete(session, id, params),
@@ -1418,6 +1466,10 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
             || id.starts_with("preset.")
             || id == "element.save"
             || id == "element.delete"
+            || id == "element.rename"
+            || id == "element.setFolder"
+            || id.starts_with("element.folder")
+            || id == "element.importPack"
             || id == "styleFavorite.save"
             || id == "styleFavorite.delete"
             || id == "theme.set"
@@ -3148,7 +3200,7 @@ fn sanitize_io_path(id: &str, raw: &str) -> Result<PathBuf, EngineError> {
     Ok(path.to_path_buf())
 }
 
-fn write_export_bytes(
+pub(crate) fn write_export_bytes(
     id: &str,
     path_opt: Option<&str>,
     bytes: &[u8],
@@ -4327,7 +4379,7 @@ fn cmd_library_set_view_prefs(
     }))
 }
 
-fn extract_binary_payload(
+pub(crate) fn extract_binary_payload(
     id: &str,
     path: Option<&str>,
     bytes: Option<&[u8]>,
@@ -7482,6 +7534,9 @@ fn cmd_selection_duplicate(
 struct SaveElementParams {
     name: String,
     targets: Vec<TransformTarget>,
+    /// Sticker folder to save into (`Parent/Child`); top level when missing.
+    #[serde(default)]
+    folder: Option<String>,
 }
 
 fn cmd_element_save(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
@@ -7537,11 +7592,13 @@ fn cmd_element_save(session: &mut Session, id: &str, params: &Value) -> Result<V
         shapes: bundle.shapes,
         texts: bundle.texts,
         images: bundle.images,
+        folder_path: p.folder.as_deref().and_then(normalize_sticker_folder),
     };
     let Some(clean_el) = candidate.sanitized() else {
         return Err(invalid(id, "saved element cannot be empty"));
     };
     session.prefs.saved_elements.push(clean_el.clone());
+    session.prefs = session.prefs.sanitized();
     let _ = session.save_prefs();
     session.bump_revision();
 

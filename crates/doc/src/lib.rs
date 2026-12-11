@@ -7279,6 +7279,79 @@ mod theme_contrast_tests {
 pub const MAX_STYLE_FAVORITES: usize = 8;
 pub const MAX_SAVED_ELEMENTS: usize = 48;
 pub const MAX_ELEMENT_NAME_LEN: usize = 48;
+/// Sticker folders kept, counting parents.
+pub const MAX_STICKER_FOLDERS: usize = 128;
+/// Nesting depth of a sticker folder path.
+pub const MAX_STICKER_FOLDER_DEPTH: usize = 6;
+/// Characters per sticker folder name.
+pub const MAX_STICKER_FOLDER_NAME_LEN: usize = 48;
+
+/// Cleans a sticker folder path: segments are trimmed, control characters and empty segments
+/// dropped, each segment capped in length, depth capped. `None` for the top level.
+#[must_use]
+pub fn normalize_sticker_folder(raw: &str) -> Option<String> {
+    let segments: Vec<String> = raw
+        .split(['/', '\\'])
+        .map(|seg| {
+            seg.chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+                .trim()
+                .chars()
+                .take(MAX_STICKER_FOLDER_NAME_LEN)
+                .collect::<String>()
+                .trim()
+                .to_string()
+        })
+        .filter(|seg| !seg.is_empty() && seg != "." && seg != "..")
+        .take(MAX_STICKER_FOLDER_DEPTH)
+        .collect();
+    (!segments.is_empty()).then(|| segments.join("/"))
+}
+
+/// Normalizes the explicit sticker folder list together with the folders the elements use:
+/// adds missing parents, merges names that differ only in case (the first spelling wins, and
+/// elements are moved to it), sorts, and caps the count. Elements whose folder does not fit
+/// under the cap move to the top level.
+pub fn normalize_sticker_folders_and_elements(
+    folders: &[String],
+    elements: &mut [SavedElement],
+) -> Vec<String> {
+    let mut by_key: BTreeMap<String, String> = BTreeMap::new();
+    let add = |path: &str, by_key: &mut BTreeMap<String, String>| -> Option<String> {
+        let clean = normalize_sticker_folder(path)?;
+        let mut canonical = String::new();
+        for seg in clean.split('/') {
+            let candidate = if canonical.is_empty() {
+                seg.to_string()
+            } else {
+                format!("{canonical}/{seg}")
+            };
+            let key = candidate.to_lowercase();
+            if let Some(existing) = by_key.get(&key) {
+                canonical = existing.clone();
+            } else if by_key.len() < MAX_STICKER_FOLDERS {
+                by_key.insert(key, candidate.clone());
+                canonical = candidate;
+            } else {
+                return None;
+            }
+        }
+        Some(canonical)
+    };
+    for folder in folders {
+        let _ = add(folder, &mut by_key);
+    }
+    for element in elements.iter_mut() {
+        element.folder_path = element
+            .folder_path
+            .as_deref()
+            .and_then(|path| add(path, &mut by_key));
+    }
+    let mut out: Vec<String> = by_key.into_values().collect();
+    out.sort_by_key(|p| p.to_lowercase());
+    out
+}
 pub const MAX_ELEMENT_STROKES: usize = 128;
 pub const MAX_ELEMENT_SHAPES: usize = 64;
 pub const MAX_ELEMENT_TEXTS: usize = 16;
@@ -7339,6 +7412,9 @@ pub struct SavedElement {
     pub texts: Vec<TextItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<PageImage>,
+    /// Sticker folder (`Parent/Child`), `None` for the top level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_path: Option<String>,
 }
 
 impl Default for SavedElement {
@@ -7353,6 +7429,7 @@ impl Default for SavedElement {
             shapes: Vec::new(),
             texts: Vec::new(),
             images: Vec::new(),
+            folder_path: None,
         }
     }
 }
@@ -7373,6 +7450,7 @@ fn png_ihdr_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 fn builtin_image_sticker(id: &str, name: &str, size: f64, png_bytes: &[u8]) -> SavedElement {
     let (pixel_width, pixel_height) = png_ihdr_dimensions(png_bytes).unwrap_or((320, 320));
     SavedElement {
+        folder_path: None,
         id: id.to_string(),
         name: name.to_string(),
         built_in: true,
@@ -7443,6 +7521,10 @@ impl SavedElement {
             shapes,
             texts,
             images,
+            folder_path: self
+                .folder_path
+                .as_deref()
+                .and_then(normalize_sticker_folder),
         })
     }
 
@@ -7820,6 +7902,13 @@ pub struct UserStudioConfig {
     /// Invert PDF page lightness for dark reading.
     #[serde(default, skip_serializing_if = "is_false")]
     pub pdf_dark_mode: bool,
+    /// Sticker folders, including empty ones (`Parent/Child`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sticker_folders: Vec<String>,
+    /// Take theme, UI scale and contrast from other devices when preferences sync (on by default).
+    pub sync_appearance: bool,
+    /// Take palettes, pen sizes, presets, favorites and stylus buttons from other devices (on by default).
+    pub sync_toolbar: bool,
     /// A quick back-and-forth scribble over ink erases that ink instead of drawing (off by default).
     #[serde(default, skip_serializing_if = "is_false")]
     pub scribble_to_erase: bool,
@@ -7858,11 +7947,43 @@ impl Default for UserStudioConfig {
             pdf_dark_mode: false,
             scribble_to_erase: false,
             draw_and_hold: true,
+            sticker_folders: Vec::new(),
+            sync_appearance: true,
+            sync_toolbar: true,
         }
     }
 }
 
 impl UserStudioConfig {
+    /// Preferences that arrived from another device, as this device applies them: its own
+    /// sync choices stay, and with appearance or toolbar sync turned off its own values for
+    /// those stay too.
+    #[must_use]
+    pub fn adopt_remote(&self, remote: &Self) -> Self {
+        let mut out = remote.clone();
+        out.sync_appearance = self.sync_appearance;
+        out.sync_toolbar = self.sync_toolbar;
+        if !self.sync_appearance {
+            out.theme = self.theme;
+            out.auto_contrast_with_theme = self.auto_contrast_with_theme;
+            out.ui_scale = self.ui_scale;
+        }
+        if !self.sync_toolbar {
+            out.pen_sizes = self.pen_sizes;
+            out.ink_palette.clone_from(&self.ink_palette);
+            out.highlighter_palette
+                .clone_from(&self.highlighter_palette);
+            out.wildcard_ink = self.wildcard_ink;
+            out.wildcard_highlighter = self.wildcard_highlighter;
+            out.palette_presets.clone_from(&self.palette_presets);
+            out.active_palette_id.clone_from(&self.active_palette_id);
+            out.custom_presets.clone_from(&self.custom_presets);
+            out.style_favorites.clone_from(&self.style_favorites);
+            out.stylus_buttons = self.stylus_buttons;
+        }
+        out
+    }
+
     pub const DEFAULT_PEN_SIZES: [f32; 5] = [2.2, 2.2, 2.2, 14.0, 2.8];
     pub const DEFAULT_UI_SCALE: f32 = 1.0;
     pub const MIN_UI_SCALE: f32 = 0.5;
@@ -8408,7 +8529,9 @@ impl UserStudioConfig {
         }
 
         let style_favorites = sanitize_style_favorites(&self.style_favorites);
-        let saved_elements = sanitize_saved_elements(&self.saved_elements);
+        let mut saved_elements = sanitize_saved_elements(&self.saved_elements);
+        let sticker_folders =
+            normalize_sticker_folders_and_elements(&self.sticker_folders, &mut saved_elements);
 
         Self {
             theme: self.theme,
@@ -8439,6 +8562,9 @@ impl UserStudioConfig {
             pdf_dark_mode: self.pdf_dark_mode,
             scribble_to_erase: self.scribble_to_erase,
             draw_and_hold: self.draw_and_hold,
+            sticker_folders,
+            sync_appearance: self.sync_appearance,
+            sync_toolbar: self.sync_toolbar,
         }
     }
 }
@@ -8474,7 +8600,10 @@ fn sanitize_style_favorites(raw: &[StyleFavorite]) -> Vec<StyleFavorite> {
     out
 }
 
-fn sanitize_saved_elements(raw: &[SavedElement]) -> Vec<SavedElement> {
+/// Cleans user elements: invalid ones are dropped, ids made unique, at most
+/// [`MAX_SAVED_ELEMENTS`] kept, none marked built-in.
+#[must_use]
+pub fn sanitize_saved_elements(raw: &[SavedElement]) -> Vec<SavedElement> {
     let mut used = std::collections::HashSet::new();
     let mut seq = 1usize;
     let mut out = Vec::with_capacity(raw.len().min(MAX_SAVED_ELEMENTS));

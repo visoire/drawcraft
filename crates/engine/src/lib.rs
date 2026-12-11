@@ -12,6 +12,7 @@
 
 pub mod commands;
 pub mod library;
+pub mod stickers;
 pub mod study;
 pub mod sync_state;
 

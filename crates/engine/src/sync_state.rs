@@ -1708,11 +1708,11 @@ impl Session {
         };
 
         if let Some(ref rp) = outcome.updated_prefs {
-            self.prefs = rp.prefs.clone().sanitized();
+            self.prefs = self.prefs.adopt_remote(&rp.prefs).sanitized();
             self.sync.manifest.prefs_version = rp.version;
             self.sync.manifest.prefs_hash = rp.content_hash.clone();
         } else {
-            self.prefs = UserStudioConfig::default();
+            self.prefs = self.prefs.adopt_remote(&UserStudioConfig::default());
         }
         self.prefs.library_folders.clear();
         self.apply_pen_size_preferences();
@@ -2295,7 +2295,7 @@ impl Session {
     fn apply_remote_prefs_preserving_folders(&mut self, remote_prefs: &UserStudioConfig) {
         let local_folders = self.prefs.library_folders.clone();
         let local_folder_colors = self.prefs.library_folder_colors.clone();
-        let mut merged = remote_prefs.clone().sanitized();
+        let mut merged = self.prefs.adopt_remote(remote_prefs).sanitized();
         if !self.sync.manifest.folders.is_empty() {
             merged.library_folders = local_folders;
             merged.library_folder_colors = local_folder_colors;

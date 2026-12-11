@@ -23,6 +23,9 @@ Planned as 1.1.0: self-hosted sync, three-way merge and live sync, plus groups, 
 - Scribble to erase (off by default, `pen.setScribbleToErase`): a quick back-and-forth scribble with a pen over ink erases that ink in one undo step instead of drawing; `stroke.scribbleErase` does the same for a given path. Highlighters never scribble-erase, and ink touched only by the turnarounds stays.
 - Draw & Hold keeps corners: holding a stroke made of straight runs straightens each run instead of drawing one line from start to end, and the moving end snaps to 45 degree steps. `pen.setDrawAndHold` turns Draw & Hold off.
 - The eraser also erases highlighter shapes; the precision eraser trims an unfilled one along its outline.
+- Sticker folders: `element.folderCreate`, `element.folderRename` and `element.folderDelete` manage nested folders (`Parent/Child`, names that differ only in case are one folder); `element.setFolder` moves a sticker, `element.rename` renames it, and `element.save` takes an optional `folder`.
+- Sticker packs: `element.exportPack` writes user stickers with their folders to a `.dcraftstickers` file (all, one folder, or chosen stickers); `element.importPack` adds a pack, skips stickers already in the library and stops at the sticker limit. Packs from the sibling project (`PCST`, version 1) can be imported too.
+- `sync.setPreferenceSync` chooses per device whether appearance (theme, UI scale, contrast) and toolbar settings (palettes, pen sizes, presets, favorites, stylus buttons) are taken from other devices; both stay on by default.
 
 ### Changed
 - Content hash scheme 3 covers every synced field; clients and server negotiate it with the `x-drawcraft-hash-scheme` header, and DrawCraft 1.0 clients keep scheme 2. After the update, notebooks with images, reveal tapes or flashcards upload once; other unchanged notebooks stay in sync without an upload.
