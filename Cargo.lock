@@ -870,7 +870,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "drawcraft"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "drawcraft-doc",
  "drawcraft-engine",
@@ -885,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "drawcraft-cli"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "clap",
  "drawcraft-compose",
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "drawcraft-color"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "drawcraft-geom",
  "serde",
@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "drawcraft-compose"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "drawcraft-color",
  "drawcraft-doc",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "drawcraft-doc"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "drawcraft-color",
  "drawcraft-geom",
@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "drawcraft-engine"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "drawcraft-color",
  "drawcraft-compose",
@@ -957,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "drawcraft-format"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "drawcraft-color",
  "drawcraft-doc",
@@ -972,14 +972,14 @@ dependencies = [
 
 [[package]]
 name = "drawcraft-geom"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "drawcraft-ocr"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "image",
  "ocrs",
@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "drawcraft-ocr-web"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "drawcraft-ocr",
  "serde_json",
@@ -1000,14 +1000,14 @@ dependencies = [
 
 [[package]]
 name = "drawcraft-ops"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "drawcraft-doc",
 ]
 
 [[package]]
 name = "drawcraft-paint"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "drawcraft-color",
  "drawcraft-doc",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "drawcraft-raster"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "drawcraft-color",
  "drawcraft-geom",
@@ -1027,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "drawcraft-server"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "argon2",
  "axum",
@@ -1050,11 +1050,11 @@ dependencies = [
 
 [[package]]
 name = "drawcraft-storage"
-version = "1.1.0"
+version = "1.2.0"
 
 [[package]]
 name = "drawcraft-sync"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "drawcraft-doc",
  "drawcraft-format",
@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "drawcraft-sync-protocol"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "drawcraft-doc",
@@ -1082,14 +1082,14 @@ dependencies = [
 
 [[package]]
 name = "drawcraft-tablet"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "drawcraft-ui"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "drawcraft-color",
  "drawcraft-doc",
@@ -1115,7 +1115,7 @@ dependencies = [
 
 [[package]]
 name = "drawcraft-web"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "console_error_panic_hook",
  "drawcraft-engine",
@@ -5430,7 +5430,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "flate2",
  "serde_json",

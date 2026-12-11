@@ -4,7 +4,7 @@ A notebook and handwriting studio written in pure Rust. It runs in the browser a
 
 License: `MIT OR Apache-2.0`. You may use, copy, modify and redistribute it freely under either license.
 
-## Features (v1.1.0)
+## Features (v1.2.0)
 - **Ink:** fountain pen, ball pen, brush, pencil, highlighter; pressure and tilt; stabilization presets; draw-and-hold shapes; whole-stroke and precision eraser; lasso; ruler; laser pointer.
 - **Pages:** paper templates and tints, custom image or PDF backgrounds, page sizes and orientation, add / duplicate / rotate / delete / bookmark pages, page thumbnails.
 - **Content:** text boxes, images, shapes, stickers, study tape (tap to reveal), flashcards with spaced repetition.
@@ -14,6 +14,7 @@ License: `MIT OR Apache-2.0`. You may use, copy, modify and redistribute it free
 - **Apple Pencil and keyboard:** palm rejection, finger pans while the Pencil draws, side-button pen/eraser toggle, `Cmd` shortcuts, 44 px touch targets.
 - **Offline first:** OPFS storage with IndexedDB fallback, saved only after a durable write; light and dark themes; zero telemetry.
 - **Sync (optional):** your own `drawcraft-server` keeps notebooks, folders and preferences in step; edits on different pages or elements merge, and changes from another device arrive within about a second.
+- **Reading and search (v1.2):** find text in text boxes and PDF pages (Cmd/Ctrl+F); read printed text in scans and pictures (command palette, "Read text on this page"; desktop with model files, web when the model files are served); PDF reading filters (dark, OLED black, sepia) with contrast and brightness; PDF export can keep pen strokes as editable annotations and carries recognized text as invisible text.
 - **More:** groups and draw order, SVG images, scribble to erase, sticker folders and sticker packs, export of a page range or one file per page.
 - Earlier `.scraft`, `.pcraft` and `.ncraft` files still open.
 
@@ -57,7 +58,7 @@ Dependencies only flow downward, enforced by `cargo xtask layers`:
 See [`ARCHITECTURE.md`](ARCHITECTURE.md), [`DESIGN.md`](DESIGN.md) and [`ROADMAP.md`](ROADMAP.md).
 
 ## Status
-v1.1.0 adds the optional self-hosted sync server to the offline product released as v1.0.0. Not included yet: real-time collaboration, AI features, audio recording, and decoding of other apps' handwriting strokes. Apple Pencil Pro squeeze is not exposed by Safari; the side-button path is supported. Physical iPad behavior is best-effort and was not covered by automated tests.
+v1.2.0 adds search, text recognition for printed text, PDF annotation export and more PDF reading filters to the offline product with optional self-hosted sync (v1.1.0). Text recognition needs its model files (see `docs/THIRD_PARTY_MODELS.md`); the public web build does not ship them yet. Physical iPad speed of text recognition has not been measured. Not included yet: real-time collaboration, AI features, audio recording, and decoding of other apps' handwriting strokes. Apple Pencil Pro squeeze is not exposed by Safari; the side-button path is supported. Physical iPad behavior is best-effort and was not covered by automated tests.
 
 ## Contributing and security
 See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md). Third-party licenses and asset provenance: [`ATTRIBUTION.md`](ATTRIBUTION.md).

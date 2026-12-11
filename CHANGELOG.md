@@ -2,20 +2,17 @@
 
 All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-11
 
 ### Added
 - Engine command `export.pdf` takes `pdf_mode`: `flatten` (default, unchanged) or `annotations`. In `annotations` mode, every ink stroke on a page copied from a source PDF becomes its own `/Ink` annotation with an appearance stream (named `drawcraft:<stroke id>`), so other PDF readers can select and delete single strokes. Text, shapes and images stay in the page. Pages without a PDF background, and strokes beyond 5,000 per page, stay flattened and are listed in `flattenedPages`. The export dialog does not offer the option yet.
 - The Export dialog has "Keep pen strokes as PDF annotations" for PDF export (off by default). It works for the file route and the browser download route, also with separate files per page; when some strokes could not be kept as annotations, the export status names those pages.
-- Search in the notebook (Cmd/Ctrl+F, or the magnifier in the top bar): a bar on the canvas finds text in text boxes and in the text of PDF backgrounds, shows a hit counter, jumps between hits with Enter, Shift+Enter or the arrow buttons, and marks the hits on the page. It replaces the command-palette Find, which listed one text box per page.
+- Search in the notebook (Cmd/Ctrl+F, or the magnifier in the top bar): a bar at the bottom right of the canvas finds text in text boxes and in the text of PDF backgrounds, shows a hit counter, jumps between hits with Enter, Shift+Enter or the arrow buttons, and marks the hits on the page. It replaces the command-palette Find, which listed one text box per page.
 - Engine command `search.notebook` finds text in notebook text items and in the text of PDF page backgrounds, a few pages per call, with the matched rectangle in page points. PDF text is read on demand and kept only in the session; nothing is added to saved notebooks or to sync.
-
 - Text recognition for scanned pages and pictures (desktop app, printed text only): the command palette has "Read text on this page", which reads the PDF background of the page, or its first picture, so that the search bar finds the words. It needs two model files, `text-detection.onnx` and `text-recognition.onnx`, in the folder `ocr-models` of the DrawCraft library folder (or in the folder named by `DRAWCRAFT_OCR_MODELS`); they are not part of the download and are checked by SHA-256. The model has no umlauts or ß: search treats `?` in recognized text as any such letter. Results live in the session only. No PDF export of the recognized text yet.
 - Text recognition in the web app: the same command runs in a web worker with a separate WebAssembly module (about 5 MB, loaded on first use, needs WebAssembly SIMD) and downloads the two model files from `models/ocr/` of the site on first use. The deployed site does not carry the model files yet, so it reports that they are not available; `cargo xtask web` and `web-build` copy them from the folder named by `DRAWCRAFT_OCR_MODELS`. A dense A4 page took about 37 seconds in a desktop Chromium; tablets will be slower. Not yet measured on an iPad.
 - PDF export writes text that was read with "Read text on this page" as invisible text over the page (Helvetica, fitted to the word boxes), so other PDF apps can search and select it. Nothing changes when no page was read. `export.pdf` takes `recognized_text` (default `true`) to turn it off. Details in `docs/adr/0002-searchable-pdf-text-layer.md`.
-- The search bar sits at the bottom right of the canvas, above the page indicator, so it no longer covers the text style bar.
 - Engine commands `ocr.status` and `ocr.recognizePage`, and a third source `ocr` for `search.notebook`. Searching never starts a recognition.
-
 - PDF page colors also has Contrast and Brightness sliders (50 to 200 %) with a reset button; they work with or without a filter and only change how pages look on screen. `prefs.setStudy` takes `pdf_contrast` and `pdf_brightness`.
 - Pen ink, text and shapes on a PDF page that uses a reading filter are shown in a color that stays readable on the filtered page (at least 4.5:1 against it); the stored colors do not change.
 - More PDF reading filters: besides Dark there are now OLED black (pure black paper) and Sepia, each with a strength from 0 to 100 %, in a new "PDF page colors" card under Settings, Appearance. Engine command `prefs.setStudy` takes `pdf_filter` (`none`, `dark`, `oled`, `sepia`) and `pdf_filter_strength`; `pdf_dark_mode` still works and means Dark. The filter is a display setting only: exports keep the original colors, and photos inside a PDF are filtered along with the page. It follows the "appearance" sync group, so with appearance sync off a device keeps its own PDF filter (this now includes the older `pdf_dark_mode` switch).
@@ -25,6 +22,7 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 - Importing a backup archive is stricter: an entry that claims a smaller size than it really has can no longer unpack more than the total limit; the notebooks inside a backup and the files inside each notebook have separate limits; a notebook name that appears twice is imported once; an archive with too many files says so instead of talking about the browser.
 
 ### Documentation
+- `docs/adr/0002-searchable-pdf-text-layer.md` records why recognized text is written with a standard font.
 - `docs/adr/0001-realtime-collaboration.md` (proposed): options and a recommendation for shared editing; no code.
 - `docs/THIRD_PARTY_MODELS.md` records the two model files (CC BY-SA 4.0, credit, hashes).
 - `docs/STANDARDS_GAP.md` compares the repository with the shared engineering standards of the sibling projects.
