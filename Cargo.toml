@@ -24,6 +24,7 @@ members = [
     # L6 Web UI shell (Web-first fast workspace; desktop/CLI/FFI excluded from default builds)
     "crates/ui",
     "apps/drawcraft-web",
+    "apps/drawcraft-ocr-web",
     # Native shells
     "apps/drawcraft",
     "apps/drawcraft-cli",

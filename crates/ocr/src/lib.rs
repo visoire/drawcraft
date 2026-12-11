@@ -22,6 +22,7 @@ mod ocrs_backend;
 
 use std::fmt::Debug;
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use image::{PreparedImage, prepare_image};
@@ -128,7 +129,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// One recognized word with its box in pixels of the source image.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OcrWord {
     /// The word as recognized. The model knows only ASCII characters; see [`OcrPage`].
     pub text: String,
@@ -137,7 +138,7 @@ pub struct OcrWord {
 }
 
 /// One recognized line of text.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OcrLine {
     /// The line with single spaces between words.
     pub text: String,
@@ -151,7 +152,7 @@ pub struct OcrLine {
 ///
 /// The recognition model has no umlauts, accents or ß: such a letter comes back as `?`. A search
 /// therefore treats `?` in recognized text as "any one non-ASCII letter".
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OcrPage {
     /// Width of the source image in pixels.
     pub width: u32,

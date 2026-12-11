@@ -12,6 +12,7 @@ default = []
 ocrs = ["dep:ocrs", "dep:rten"]
 
 [dependencies]
+serde.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 ocrs = { workspace = true, optional = true }

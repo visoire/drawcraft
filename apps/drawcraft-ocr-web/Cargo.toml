@@ -1,0 +1,19 @@
+﻿[package]
+name = "drawcraft-ocr-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Text recognition module for the web app: a separate WebAssembly file that runs in a web worker"
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+drawcraft-ocr = { workspace = true, features = ["ocrs"] }
+serde_json.workspace = true
+wasm-bindgen = "0.2"
+
+[lints]
+workspace = true

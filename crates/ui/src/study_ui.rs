@@ -298,20 +298,61 @@ fn place_tape(app: &mut DrawCraftApp, xf: Affine2, a: Pos2, b: Pos2) {
 /// page takes a second or two on a desktop computer.
 fn read_page_text(app: &mut DrawCraftApp) {
     let page = app.session.doc.active_page_index();
+    if !app.session.has_recognizer() && app.hooks.ocr_start.is_some() {
+        read_page_text_on_host(app, page);
+        return;
+    }
     app.view.study.status = Some(
         match app
             .session
             .execute("ocr.recognizePage", &json!({ "page": page }))
         {
-            Ok(v) => match v["lines"].as_u64().unwrap_or(0) {
-                0 => "No printed text found on this page.".to_string(),
-                1 => "Read 1 line of text on this page. Search can find it now.".to_string(),
-                n => format!("Read {n} lines of text on this page. Search can find them now."),
-            },
+            Ok(v) => read_text_message(v["lines"].as_u64().unwrap_or(0) as usize),
             Err(drawcraft_engine::EngineError::InvalidParams { reason, .. }) => reason,
             Err(other) => other.to_string(),
         },
     );
+}
+
+/// Hands the page to the host (the web worker) and returns at once; the result is taken in by
+/// `poll_ocr_results`.
+fn read_page_text_on_host(app: &mut DrawCraftApp, page: usize) {
+    use drawcraft_engine::ocr::OcrPrepared;
+    if app.view.ocr_pending.is_some() {
+        app.view.study.status = Some("Already reading a page. Please wait.".to_string());
+        return;
+    }
+    let status = match app.session.ocr_prepare(page) {
+        Ok(OcrPrepared::Cached { lines }) => read_text_message(lines),
+        Ok(OcrPrepared::Job(job)) => {
+            let id = app.view.ocr_next_id;
+            app.view.ocr_next_id += 1;
+            if let Some(start) = app.hooks.ocr_start.as_mut() {
+                start(id, job.rgba, job.width, job.height);
+            }
+            app.view.ocr_pending = Some(crate::PendingOcr {
+                id,
+                ticket: job.ticket,
+            });
+            "Reading text on this page. This can take a minute or more.".to_string()
+        }
+        Err(reason) => reason,
+    };
+    app.view.study.status = Some(status);
+}
+
+/// Shows `message` on the status line.
+pub(crate) fn set_status(app: &mut DrawCraftApp, message: String) {
+    app.view.study.status = Some(message);
+}
+
+/// The status line after a page was read.
+pub(crate) fn read_text_message(lines: usize) -> String {
+    match lines {
+        0 => "No printed text found on this page.".to_string(),
+        1 => "Read 1 line of text on this page. Search can find it now.".to_string(),
+        n => format!("Read {n} lines of text on this page. Search can find them now."),
+    }
 }
 
 /// Executes an engine command and keeps its error (if any) for the status line.
@@ -1278,6 +1319,126 @@ mod ocr_tests {
             .unwrap();
         assert_eq!(hits["hits"].as_array().unwrap().len(), 1);
         assert_eq!(hits["hits"][0]["source"], "ocr");
+    }
+
+    type Started = std::rc::Rc<std::cell::RefCell<Vec<(u64, usize, u32, u32)>>>;
+    type Finished = std::rc::Rc<std::cell::RefCell<Vec<crate::OcrDone>>>;
+
+    /// An app whose host takes jobs (recorded in `started`) and hands back what is put in `finished`.
+    fn host_app() -> (DrawCraftApp, Started, Finished) {
+        let started: Started = Started::default();
+        let finished: Finished = Finished::default();
+        let (s, f) = (started.clone(), finished.clone());
+        let hooks = PlatformHooks {
+            ocr_start: Some(Box::new(move |id, rgba, w, h| {
+                s.borrow_mut().push((id, rgba.len(), w, h));
+            })),
+            ocr_poll: Some(Box::new(move || std::mem::take(&mut *f.borrow_mut()))),
+            ..PlatformHooks::default()
+        };
+        let mut doc = Document {
+            images: vec![Arc::new(PageImage {
+                png_bytes: Arc::new(
+                    drawcraft_raster::png_encode(8, 8, &vec![255u8; 8 * 8 * 4]).unwrap(),
+                ),
+                width: 80.0,
+                height: 80.0,
+                ..PageImage::default()
+            })],
+            ..Document::default()
+        };
+        doc.sync_active_to_pages();
+        (
+            DrawCraftApp::new(Session::new(doc), hooks),
+            started,
+            finished,
+        )
+    }
+
+    fn two_lines() -> OcrPage {
+        TwoLines.recognize(&[0; 4], 8, 8).unwrap()
+    }
+
+    #[test]
+    fn a_host_reads_the_page_in_the_background_and_the_result_is_taken_in_later() {
+        let (mut app, started, finished) = host_app();
+        read_page_text(&mut app);
+        assert_eq!(started.borrow().len(), 1);
+        let (id, len, w, h) = started.borrow()[0];
+        assert_eq!((len, w, h), (8 * 8 * 4, 8, 8));
+        assert!(app.view.ocr_pending.is_some());
+        assert!(
+            app.view
+                .study
+                .status
+                .as_deref()
+                .unwrap()
+                .starts_with("Reading text")
+        );
+
+        // A second request while one is running is refused, not queued.
+        read_page_text(&mut app);
+        assert_eq!(started.borrow().len(), 1);
+        assert_eq!(
+            app.view.study.status.as_deref(),
+            Some("Already reading a page. Please wait.")
+        );
+
+        // Nothing finished yet: still pending.
+        app.poll_ocr_results();
+        assert!(app.view.ocr_pending.is_some());
+
+        // A result for another job is ignored; the right one is stored and searchable.
+        finished.borrow_mut().push(crate::OcrDone {
+            id: id + 100,
+            result: Ok(two_lines()),
+        });
+        finished.borrow_mut().push(crate::OcrDone {
+            id,
+            result: Ok(two_lines()),
+        });
+        app.poll_ocr_results();
+        assert!(app.view.ocr_pending.is_none());
+        assert_eq!(
+            app.view.study.status.as_deref(),
+            Some("Read 2 lines of text on this page. Search can find them now.")
+        );
+        let hits = app
+            .session
+            .execute("search.notebook", &json!({"query": "b"}))
+            .unwrap();
+        assert_eq!(hits["hits"].as_array().unwrap().len(), 1);
+
+        // Reading the same page again is answered from the session.
+        read_page_text(&mut app);
+        assert_eq!(started.borrow().len(), 1);
+        assert!(
+            app.view
+                .study
+                .status
+                .as_deref()
+                .unwrap()
+                .starts_with("Read 2 lines")
+        );
+    }
+
+    #[test]
+    fn a_host_failure_is_shown_and_frees_the_slot() {
+        let (mut app, started, finished) = host_app();
+        read_page_text(&mut app);
+        let id = started.borrow()[0].0;
+        finished.borrow_mut().push(crate::OcrDone {
+            id,
+            result: Err("This browser cannot run text recognition.".to_string()),
+        });
+        app.poll_ocr_results();
+        assert!(app.view.ocr_pending.is_none());
+        assert_eq!(
+            app.view.study.status.as_deref(),
+            Some("This browser cannot run text recognition.")
+        );
+        read_page_text(&mut app);
+        assert_eq!(started.borrow().len(), 2);
     }
 
     #[test]

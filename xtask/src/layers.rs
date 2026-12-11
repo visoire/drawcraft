@@ -24,6 +24,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("drawcraft-ui", 6),
     ("drawcraft-ffi", 6),
     ("drawcraft-web", 6),
+    ("drawcraft-ocr-web", 6),
     ("drawcraft", 6),
     ("drawcraft-cli", 6),
     ("drawcraft-server", 6),

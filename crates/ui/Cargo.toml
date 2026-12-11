@@ -12,6 +12,7 @@ drawcraft-raster.workspace = true
 drawcraft-doc.workspace = true
 drawcraft-paint.workspace = true
 drawcraft-engine.workspace = true
+drawcraft-ocr.workspace = true
 drawcraft-format.workspace = true
 drawcraft-sync-protocol.workspace = true
 drawcraft-sync.workspace = true
@@ -31,5 +32,4 @@ winit.workspace = true
 workspace = true
 
 [dev-dependencies]
-drawcraft-ocr.workspace = true
 zip = { version = "9.8.2", default-features = false, features = ["deflate"] }

@@ -104,11 +104,81 @@ impl OcrState {
     }
 }
 
+/// Names the thing that a recognition job reads, so that its result can be stored when it comes
+/// back later.
+#[derive(Clone, Debug)]
+pub struct OcrTicket {
+    key: OcrKey,
+}
+
+/// Pixels to be recognized by a host that runs the recognizer elsewhere (the web worker).
+#[derive(Clone, Debug)]
+pub struct OcrJob {
+    /// Pass this back to [`Session::ocr_store`] with the result.
+    pub ticket: OcrTicket,
+    /// `width * height * 4` bytes, at most [`TARGET_LONG_EDGE`] on the long side for PDF pages.
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What [`Session::ocr_prepare`] found.
+#[derive(Clone, Debug)]
+pub enum OcrPrepared {
+    /// The page was read before; this many lines are in the session.
+    Cached { lines: usize },
+    /// The page has to be read by the host.
+    Job(OcrJob),
+}
+
 impl Session {
     /// Installs the recognizer that `ocr.recognizePage` uses. Without one the command refuses and
     /// `ocr.status` reports `available: false`.
     pub fn set_recognizer(&mut self, recognizer: Option<Arc<dyn Recognizer>>) {
         self.ocr.recognizer = recognizer;
+    }
+
+    /// Whether `ocr.recognizePage` can run in this session.
+    #[must_use]
+    pub fn has_recognizer(&self) -> bool {
+        self.ocr.recognizer.is_some()
+    }
+
+    /// Prepares the pixels of a page for a host that recognizes text outside the session. Reads
+    /// the PDF background of the page, else its first picture. Nothing is changed.
+    ///
+    /// # Errors
+    /// A plain-English reason when the page has nothing to read or cannot be drawn.
+    pub fn ocr_prepare(&mut self, page: usize) -> Result<OcrPrepared, String> {
+        let pages = self.doc.resolved_pages();
+        let page_data = pages
+            .get(page)
+            .ok_or_else(|| format!("page {page} does not exist"))?;
+        let source = sources_of(page_data)
+            .into_iter()
+            .next()
+            .ok_or_else(|| "the page has no PDF background and no picture".to_string())?;
+        let key = key_for(self, page_data, source)
+            .ok_or_else(|| "the page has nothing of that kind to read".to_string())?;
+        if let Some(found) = self.ocr.lookup(&key) {
+            return Ok(OcrPrepared::Cached {
+                lines: found.lines.len(),
+            });
+        }
+        let (rgba, width, height) = read_source(self, page_data, source)?;
+        Ok(OcrPrepared::Job(OcrJob {
+            ticket: OcrTicket { key },
+            rgba,
+            width,
+            height,
+        }))
+    }
+
+    /// Stores the result of a job from [`Session::ocr_prepare`]. Returns the number of lines.
+    pub fn ocr_store(&mut self, ticket: OcrTicket, text: OcrPage) -> usize {
+        let lines = text.lines.len();
+        self.ocr.insert(ticket.key, Arc::new(text));
+        lines
     }
 }
 
@@ -194,55 +264,53 @@ fn ocr_error(id: &str, err: &OcrError) -> EngineError {
 }
 
 /// RGBA pixels of a picture, after checking its real size against the limit.
-fn decode_picture(id: &str, image: &PageImage) -> Result<(Vec<u8>, u32, u32), EngineError> {
+fn decode_picture(image: &PageImage) -> Result<(Vec<u8>, u32, u32), String> {
+    let unreadable = || "the picture cannot be read".to_string();
     let reader = image::ImageReader::new(Cursor::new(image.png_bytes.as_slice()))
         .with_guessed_format()
-        .map_err(|_| invalid(id, "the picture cannot be read"))?;
-    let (w, h) = reader
-        .into_dimensions()
-        .map_err(|_| invalid(id, "the picture cannot be read"))?;
+        .map_err(|_| unreadable())?;
+    let (w, h) = reader.into_dimensions().map_err(|_| unreadable())?;
     let pixels = u64::from(w) * u64::from(h);
     if pixels > MAX_OCR_IMAGE_PIXELS {
-        return Err(ocr_error(id, &OcrError::ImageTooLarge { pixels }));
+        return Err(OcrError::ImageTooLarge { pixels }.to_string());
     }
     let decoded = image::load_from_memory(&image.png_bytes)
-        .map_err(|_| invalid(id, "the picture cannot be read"))?
+        .map_err(|_| unreadable())?
         .to_rgba8();
     let (w, h) = decoded.dimensions();
     Ok((decoded.into_raw(), w, h))
 }
 
 fn read_source(
-    id: &str,
     session: &Session,
     page: &NotebookPage,
     source: OcrSource,
-) -> Result<(Vec<u8>, u32, u32), EngineError> {
+) -> Result<(Vec<u8>, u32, u32), String> {
     match source {
         OcrSource::Backdrop => {
             let backdrop = page
                 .pdf_backdrop
-                .ok_or_else(|| invalid(id, "the page has no PDF background"))?;
+                .ok_or_else(|| "the page has no PDF background".to_string())?;
             let pdf = session
                 .doc
                 .pdf_documents
                 .get(backdrop.pdf_index)
-                .ok_or_else(|| invalid(id, "the PDF of the page is missing"))?;
+                .ok_or_else(|| "the PDF of the page is missing".to_string())?;
             let rendered = render_pdf_page_rgba(
                 Arc::clone(&pdf.bytes),
                 backdrop.page_index,
                 TARGET_LONG_EDGE,
                 TARGET_LONG_EDGE,
             )
-            .map_err(|err| invalid(id, format!("the PDF page cannot be drawn: {err}")))?;
+            .map_err(|err| format!("the PDF page cannot be drawn: {err}"))?;
             Ok((rendered.rgba, rendered.width, rendered.height))
         }
         OcrSource::Image(index) => {
             let image = page
                 .images
                 .get(index)
-                .ok_or_else(|| invalid(id, "the page has no such picture"))?;
-            decode_picture(id, image)
+                .ok_or_else(|| "the page has no such picture".to_string())?;
+            decode_picture(image)
         }
     }
 }
@@ -310,7 +378,7 @@ pub(crate) fn cmd_ocr_recognize_page(
         .recognizer
         .clone()
         .ok_or_else(|| invalid(id, "text recognition is not available on this device"))?;
-    let (rgba, w, h) = read_source(id, session, page, source)?;
+    let (rgba, w, h) = read_source(session, page, source).map_err(|reason| invalid(id, reason))?;
     let text = recognizer
         .recognize(&rgba, w, h)
         .map_err(|err| ocr_error(id, &err))?;
@@ -621,6 +689,36 @@ mod tests {
         assert!(off["hits"].as_array().unwrap().is_empty());
         let only = search(&mut s, json!({"query": "zelle", "sources": ["ocr"]}));
         assert_eq!(only["hits"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_host_can_read_a_page_elsewhere_and_hand_the_result_back() {
+        let mut s = session_with_picture();
+        assert!(!s.has_recognizer());
+        let OcrPrepared::Job(job) = s.ocr_prepare(0).unwrap() else {
+            panic!("expected a job");
+        };
+        assert_eq!((job.width, job.height), (60, 30));
+        assert_eq!(job.rgba.len(), 60 * 30 * 4);
+        // Nothing is stored until the result comes back, and the notebook is untouched.
+        assert!(s.ocr.is_empty());
+        let result = fake(false)
+            .recognize(&job.rgba, job.width, job.height)
+            .unwrap();
+        assert_eq!(s.ocr_store(job.ticket, result), 1);
+        let hits = search(&mut s, json!({"query": "zelle"}));
+        assert_eq!(hits["hits"].as_array().unwrap().len(), 1);
+        match s.ocr_prepare(0).unwrap() {
+            OcrPrepared::Cached { lines } => assert_eq!(lines, 1),
+            OcrPrepared::Job(_) => panic!("the page was read already"),
+        }
+    }
+
+    #[test]
+    fn preparing_a_page_with_nothing_to_read_or_out_of_range_is_an_error() {
+        let mut s = Session::default();
+        assert!(s.ocr_prepare(0).unwrap_err().contains("no PDF background"));
+        assert!(s.ocr_prepare(9).unwrap_err().contains("does not exist"));
     }
 
     #[test]

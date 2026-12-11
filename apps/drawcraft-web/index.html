@@ -19,6 +19,11 @@
     <link data-trunk rel="copy-file" href="sw.js" />
     <link data-trunk rel="copy-file" href="storage_adapter.js" />
     <link data-trunk rel="copy-dir" href="assets/icons" />
+    <!-- Text recognition: a separate worker and WebAssembly module, built by `cargo xtask web` / `web-build`, loaded only on first use. -->
+    <link data-trunk rel="copy-file" href="ocr_worker.js" data-target-path="ocr" />
+    <link data-trunk rel="copy-file" href="../drawcraft-ocr-web/dist/drawcraft-ocr-web.js" data-target-path="ocr" />
+    <link data-trunk rel="copy-file" href="../drawcraft-ocr-web/dist/drawcraft-ocr-web_bg.wasm" data-target-path="ocr" />
+    <link data-trunk rel="copy-dir" href="models" />
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="apple-touch-icon" href="icons/apple-touch-icon-180.png">
     <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">

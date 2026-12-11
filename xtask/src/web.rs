@@ -19,6 +19,9 @@ const REQUIRED_DIST_FILES: &[&str] = &[
     "icons/icon-512.png",
     "icons/icon-maskable-512.png",
     "icons/apple-touch-icon-180.png",
+    "ocr/ocr_worker.js",
+    "ocr/drawcraft-ocr-web.js",
+    "ocr/drawcraft-ocr-web_bg.wasm",
 ];
 
 /// Directory of the web app crate.
@@ -101,6 +104,50 @@ fn ensure_wasm_target() -> Result<(), String> {
     }
 }
 
+/// Builds the text recognition module (`apps/drawcraft-ocr-web`) on its own, with WebAssembly SIMD
+/// switched on: without SIMD one page takes minutes, but the main bundle must keep running on
+/// browsers that lack it. It gets its own target directory so the two builds do not keep
+/// rebuilding each other's dependencies. Also prepares the (git-ignored) model folder that the
+/// web app serves: files named by `DRAWCRAFT_OCR_MODELS` are copied into it.
+fn build_ocr_module(root: &Path) -> Result<(), String> {
+    println!("==> trunk build --release (text recognition module, SIMD)");
+    let dir = root.join("apps").join("drawcraft-ocr-web");
+    let status = Command::new("trunk")
+        .args(["build", "--release"])
+        .current_dir(&dir)
+        .env("RUSTFLAGS", "-C target-feature=+simd128")
+        .env("CARGO_TARGET_DIR", root.join("target").join("ocr-web"))
+        .status()
+        .map_err(|e| format!("failed to start trunk: {e}"))?;
+    if !status.success() {
+        return Err(format!(
+            "trunk build of the text recognition module exited with {status}"
+        ));
+    }
+    prepare_models(&app_dir(root))
+}
+
+/// Creates `models/ocr` next to the web app and copies the two model files into it when
+/// `DRAWCRAFT_OCR_MODELS` names a folder that has them. Without the files the web app still
+/// builds; text recognition then reports that the files are not available.
+fn prepare_models(app: &Path) -> Result<(), String> {
+    let target = app.join("models").join("ocr");
+    std::fs::create_dir_all(&target)
+        .map_err(|e| format!("cannot create {}: {e}", target.display()))?;
+    let Some(source) = std::env::var_os("DRAWCRAFT_OCR_MODELS").map(PathBuf::from) else {
+        return Ok(());
+    };
+    for name in ["text-detection.onnx", "text-recognition.onnx"] {
+        let from = source.join(name);
+        if from.is_file() {
+            std::fs::copy(&from, target.join(name))
+                .map_err(|e| format!("cannot copy {}: {e}", from.display()))?;
+            println!("==> model file {name} copied for the web app");
+        }
+    }
+    Ok(())
+}
+
 fn trunk_in(app: &Path, args: &[&str]) -> Result<(), String> {
     println!("==> trunk {}", args.join(" "));
     let status = Command::new("trunk")
@@ -119,6 +166,7 @@ fn trunk_in(app: &Path, args: &[&str]) -> Result<(), String> {
 pub fn serve_local(root: &Path) -> Result<(), String> {
     ensure_trunk()?;
     ensure_wasm_target()?;
+    build_ocr_module(root)?;
     println!(
         "{}",
         dev_banner(None, PORT, false).replace(
@@ -142,6 +190,7 @@ pub fn serve_local(root: &Path) -> Result<(), String> {
 pub fn serve_lan(root: &Path, https: bool) -> Result<(), String> {
     ensure_trunk()?;
     ensure_wasm_target()?;
+    build_ocr_module(root)?;
     let app = app_dir(root);
     let port = PORT.to_string();
     let mut args = vec!["serve", "--address", "0.0.0.0", "--port", port.as_str()];
@@ -176,6 +225,7 @@ pub fn serve_lan(root: &Path, https: bool) -> Result<(), String> {
 pub fn build(root: &Path) -> Result<(), String> {
     ensure_trunk()?;
     ensure_wasm_target()?;
+    build_ocr_module(root)?;
     let app = app_dir(root);
     trunk_in(&app, &["build", "--release"])?;
     let report = verify_dist(&app.join("dist"))?;
@@ -287,6 +337,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("drawcraft_dist_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(std::fs::create_dir_all(dir.join("icons")).is_ok());
+        assert!(std::fs::create_dir_all(dir.join("ocr")).is_ok());
         let err = verify_dist(&dir).err().unwrap_or_default();
         assert!(
             err.contains("index.html") && err.contains("drawcraft_app_bg.wasm"),

@@ -983,8 +983,18 @@ dependencies = [
  "image",
  "ocrs",
  "rten",
+ "serde",
  "sha2",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "drawcraft-ocr-web"
+version = "1.1.0"
+dependencies = [
+ "drawcraft-ocr",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -1108,6 +1118,7 @@ version = "1.1.0"
 dependencies = [
  "console_error_panic_hook",
  "drawcraft-engine",
+ "drawcraft-ocr",
  "drawcraft-storage",
  "drawcraft-sync",
  "drawcraft-sync-protocol",

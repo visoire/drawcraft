@@ -17,6 +17,8 @@ mod web_files;
 #[cfg(target_arch = "wasm32")]
 mod web_live_sync;
 #[cfg(target_arch = "wasm32")]
+mod web_ocr;
+#[cfg(target_arch = "wasm32")]
 mod web_storage;
 #[cfg(target_arch = "wasm32")]
 mod web_stylus;
@@ -25,6 +27,7 @@ mod web_sync;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
+    use std::rc::Rc;
     use std::sync::{Arc, Mutex};
 
     use drawcraft_engine::Session;
@@ -32,7 +35,7 @@ mod web {
     use wasm_bindgen::prelude::wasm_bindgen;
     use wasm_bindgen::{JsCast, JsValue};
 
-    use super::{web_files, web_keyboard, web_storage, web_stylus, web_sync};
+    use super::{web_files, web_keyboard, web_ocr, web_storage, web_stylus, web_sync};
 
     /// Starts the DrawCraft web application on the specified HTML canvas and removes
     /// the loading overlay once initialization completes.
@@ -96,6 +99,9 @@ mod web {
                     let camera_events = Arc::clone(&file_events);
                     let camera_ctx = Arc::clone(&ctx_slot);
                     let poll_events = Arc::clone(&file_events);
+                    let ocr = Rc::new(web_ocr::WebOcr::new(Arc::clone(&ctx_slot)));
+                    let ocr_start = Rc::clone(&ocr);
+                    let ocr_poll = ocr;
                     web_files::install_clipboard_image_paste_listener(
                         Arc::clone(&file_events),
                         Arc::clone(&ctx_slot),
@@ -155,6 +161,10 @@ mod web {
                                 Vec::<AsyncFileEvent>::new()
                             }
                         })),
+                        ocr_start: Some(Box::new(move |id, rgba, width, height| {
+                            ocr_start.start(id, rgba, width, height);
+                        })),
+                        ocr_poll: Some(Box::new(move || ocr_poll.drain())),
                         open_dropped_file: Some(Box::new(move |file| {
                             web_files::handle_dropped_file(
                                 file,

@@ -234,6 +234,8 @@ fn is_picked_package(picked: &PickedOpenFile) -> bool {
 #[derive(Clone, Debug)]
 pub struct ViewState {
     pub search: search_bar::SearchBarState,
+    pub ocr_pending: Option<PendingOcr>,
+    pub ocr_next_id: u64,
     pub screen: AppScreen,
     pub profile_return_screen: AppScreen,
     pub library_search: String,
@@ -443,6 +445,8 @@ impl Default for ViewState {
         let default_preset = drawcraft_doc::NotebookPreset::EverydayLined;
         Self {
             search: search_bar::SearchBarState::default(),
+            ocr_pending: None,
+            ocr_next_id: 1,
             screen: AppScreen::Home,
             profile_return_screen: AppScreen::Home,
             library_search: String::new(),
@@ -757,6 +761,26 @@ pub type PickSavePathFn = Box<dyn FnMut(FileDialogKind, &str) -> Option<PathBuf>
 pub type SaveBytesDialogFn = Box<dyn FnMut(FileDialogKind, &str, Vec<u8>)>;
 pub type PickOpenFileFn = Box<dyn FnMut(FileDialogKind) -> Option<PickedOpenFile>>;
 pub type PollFileEventsFn = Box<dyn FnMut() -> Vec<AsyncFileEvent>>;
+
+/// Result of a text recognition job that a host ran elsewhere (the web worker).
+#[derive(Clone, Debug)]
+pub struct OcrDone {
+    /// The id given to [`OcrStartFn`].
+    pub id: u64,
+    pub result: Result<drawcraft_ocr::OcrPage, String>,
+}
+
+/// Starts reading an RGBA image on the host: `(job id, pixels, width, height)`. Returns at once.
+pub type OcrStartFn = Box<dyn FnMut(u64, Vec<u8>, u32, u32)>;
+/// Drains finished text recognition jobs.
+pub type OcrPollFn = Box<dyn FnMut() -> Vec<OcrDone>>;
+
+/// A text recognition job that was started and has not finished.
+#[derive(Clone, Debug)]
+pub struct PendingOcr {
+    pub id: u64,
+    pub ticket: drawcraft_engine::ocr::OcrTicket,
+}
 pub type OpenDroppedFileFn = Box<dyn FnMut(Arc<dyn egui::DroppedFile + Send + Sync>)>;
 pub type SaveWebCacheFn = Box<dyn FnMut(&str)>;
 /// Reports how safely the workspace is persisted (browser storage state).
@@ -829,6 +853,10 @@ pub struct PlatformHooks {
     pub save_bytes_dialog: Option<SaveBytesDialogFn>,
     pub pick_open_file: Option<PickOpenFileFn>,
     pub poll_file_events: Option<PollFileEventsFn>,
+    /// Starts reading a page image on the host. Without it (and without a recognizer in the
+    /// session) text recognition is not available.
+    pub ocr_start: Option<OcrStartFn>,
+    pub ocr_poll: Option<OcrPollFn>,
     pub open_dropped_file: Option<OpenDroppedFileFn>,
     pub save_web_cache: Option<SaveWebCacheFn>,
     pub storage_status: Option<StorageStatusFn>,
@@ -1645,6 +1673,29 @@ impl DrawCraftApp {
         }
     }
 
+    /// Takes in the text recognition jobs that the host finished.
+    fn poll_ocr_results(&mut self) {
+        let Some(poll) = self.hooks.ocr_poll.as_mut() else {
+            return;
+        };
+        for done in poll() {
+            if self.view.ocr_pending.as_ref().map(|p| p.id) != Some(done.id) {
+                continue;
+            }
+            let Some(pending) = self.view.ocr_pending.take() else {
+                continue;
+            };
+            let message = match done.result {
+                Ok(text) => {
+                    let lines = self.session.ocr_store(pending.ticket, text);
+                    study_ui::read_text_message(lines)
+                }
+                Err(reason) => reason,
+            };
+            study_ui::set_status(self, message);
+        }
+    }
+
     fn poll_async_file_events_and_drops(&mut self, ctx: &egui::Context) {
         if let Some(poll) = self.hooks.poll_file_events.as_mut() {
             let events = poll();
@@ -2301,6 +2352,7 @@ impl DrawCraftApp {
         self.handle_shortcuts(&ctx);
         self.handle_page_clipboard_events(&ctx, &events);
         self.poll_async_file_events_and_drops(&ctx);
+        self.poll_ocr_results();
         self.pump_import_queue(&ctx);
         sync_worker::poll_and_tick(self, &ctx, now_ms);
         self.pump_background_autosave(now_s);
