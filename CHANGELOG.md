@@ -6,6 +6,7 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ### Added
 - Engine command `export.pdf` takes `pdf_mode`: `flatten` (default, unchanged) or `annotations`. In `annotations` mode, every ink stroke on a page copied from a source PDF becomes its own `/Ink` annotation with an appearance stream (named `drawcraft:<stroke id>`), so other PDF readers can select and delete single strokes. Text, shapes and images stay in the page. Pages without a PDF background, and strokes beyond 5,000 per page, stay flattened and are listed in `flattenedPages`. The export dialog does not offer the option yet.
+- The Export dialog has "Keep pen strokes as PDF annotations" for PDF export (off by default). It works for the file route and the browser download route, also with separate files per page; when some strokes could not be kept as annotations, the export status names those pages.
 - Search in the notebook (Cmd/Ctrl+F, or the magnifier in the top bar): a bar on the canvas finds text in text boxes and in the text of PDF backgrounds, shows a hit counter, jumps between hits with Enter, Shift+Enter or the arrow buttons, and marks the hits on the page. It replaces the command-palette Find, which listed one text box per page.
 - Engine command `search.notebook` finds text in notebook text items and in the text of PDF page backgrounds, a few pages per call, with the matched rectangle in page points. PDF text is read on demand and kept only in the session; nothing is added to saved notebooks or to sync.
 

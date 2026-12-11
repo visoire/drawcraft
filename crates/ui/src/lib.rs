@@ -385,6 +385,8 @@ pub struct ViewState {
     pub export_format: FileDialogKind,
     pub export_target_pages: Option<Vec<usize>>,
     pub export_separate_files: bool,
+    /// Write pen strokes of PDF-backed pages as editable PDF annotations when exporting a PDF.
+    pub export_pdf_annotations: bool,
     pub export_feedback: Option<(bool, String)>,
     pub notebook_title_draft: String,
     pub notebook_cover_draft: drawcraft_doc::NotebookCover,
@@ -577,6 +579,7 @@ impl Default for ViewState {
             export_format: FileDialogKind::Pdf,
             export_target_pages: None,
             export_separate_files: false,
+            export_pdf_annotations: false,
             export_feedback: None,
             notebook_title_draft: "Quick Notes".to_string(),
             notebook_cover_draft: drawcraft_doc::NotebookCover::ClassicNavy,

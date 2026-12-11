@@ -1146,6 +1146,48 @@ mod export_scope_tests {
     }
 
     #[test]
+    fn bytes_export_with_annotations_matches_the_command_and_reports_flattened_pages() {
+        let mut s = five_page_session();
+        let doc = std::sync::Arc::make_mut(&mut s.doc);
+        let id = doc.alloc_stroke_id();
+        let pts = vec![
+            drawcraft_doc::StrokeSample::from_xy_pressure(10.0, 10.0, 0.5),
+            drawcraft_doc::StrokeSample::from_xy_pressure(90.0, 40.0, 0.5),
+        ];
+        doc.strokes
+            .push(std::sync::Arc::new(drawcraft_doc::InkStroke::new(
+                id,
+                drawcraft_doc::PenSettings::fountain_pen(),
+                pts.clone(),
+                pts,
+            )));
+        doc.sync_active_to_pages();
+
+        // Flatten mode is the old export, byte for byte, and reports nothing.
+        let (flat, none) = s.export_pdf_bytes_with_mode(None, false).unwrap();
+        assert_eq!(flat, s.export_pdf_bytes().unwrap());
+        assert!(none.is_empty());
+
+        let (annotated, flattened) = s.export_pdf_bytes_with_mode(None, true).unwrap();
+        assert_eq!(flattened, vec![s.doc.current_page]);
+        assert!(annotated.starts_with(b"%PDF-"));
+        let via_command = s
+            .execute(
+                "export.pdf",
+                &json!({ "in_memory": true, "pdf_mode": "annotations" }),
+            )
+            .unwrap();
+        assert_eq!(via_command["bytes"], annotated.len());
+        assert_eq!(via_command["flattenedPages"], json!(flattened));
+
+        // A selection keeps its order and is validated like the old call.
+        let (two, _) = s.export_pdf_bytes_with_mode(Some(&[3, 0]), true).unwrap();
+        assert!(two.starts_with(b"%PDF-"));
+        assert!(s.export_pdf_bytes_with_mode(Some(&[9]), true).is_err());
+        assert!(s.export_pdf_bytes_with_mode(Some(&[9]), false).is_err());
+    }
+
+    #[test]
     fn invalid_scopes_are_rejected() {
         let mut s = five_page_session();
         for params in [

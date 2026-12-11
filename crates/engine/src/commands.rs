@@ -5239,6 +5239,35 @@ impl Session {
         self.export_pdf_bytes_for_pages(None)
     }
 
+    /// Like [`Session::export_pdf_bytes_for_pages`] with the strokes of pages copied from an
+    /// imported PDF written as editable ink annotations (`annotations`). Also returns the 0-based
+    /// pages that still have strokes drawn into the page content (always empty when
+    /// `annotations` is `false`).
+    pub fn export_pdf_bytes_with_mode(
+        &mut self,
+        pages: Option<&[usize]>,
+        annotations: bool,
+    ) -> Result<(Vec<u8>, Vec<usize>), EngineError> {
+        if !annotations {
+            return self
+                .export_pdf_bytes_for_pages(pages)
+                .map(|bytes| (bytes, Vec::new()));
+        }
+        let ordered = match pages {
+            Some(indices) => {
+                validate_page_selection_ordered("export.pdf", indices, self.doc.page_count())?
+            }
+            None => (0..self.doc.page_count()).collect(),
+        };
+        let export = export_notebook_pdf_pages_with(&self.doc, &ordered, PdfInkMode::Annotations);
+        self.last_export_status = Some(format!(
+            "Prepared {}-page PDF ({} bytes).",
+            ordered.len(),
+            export.bytes.len()
+        ));
+        Ok((export.bytes, export.flattened_pages))
+    }
+
     /// Exports either all pages (`None`) or the selected 0-based `pages` as PDF bytes.
     pub fn export_pdf_bytes_for_pages(
         &mut self,
