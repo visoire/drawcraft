@@ -32,6 +32,7 @@ pub mod pages_sidebar;
 pub mod pdf_view;
 pub mod profile_screen;
 mod scan;
+pub mod search_bar;
 pub mod study_ui;
 pub mod stylus;
 pub mod sync_worker;
@@ -232,6 +233,7 @@ fn is_picked_package(picked: &PickedOpenFile) -> bool {
 
 #[derive(Clone, Debug)]
 pub struct ViewState {
+    pub search: search_bar::SearchBarState,
     pub screen: AppScreen,
     pub profile_return_screen: AppScreen,
     pub library_search: String,
@@ -440,6 +442,7 @@ impl Default for ViewState {
     fn default() -> Self {
         let default_preset = drawcraft_doc::NotebookPreset::EverydayLined;
         Self {
+            search: search_bar::SearchBarState::default(),
             screen: AppScreen::Home,
             profile_return_screen: AppScreen::Home,
             library_search: String::new(),
@@ -2678,6 +2681,7 @@ pub(crate) fn sync_view_to_active_notebook(app: &mut DrawCraftApp) {
     app.view.notebook_favorite_draft = app.session.doc.favorite;
     app.view.notebook_tags_draft = app.session.doc.tags.clone();
     app.view.notebook_tag_input_draft.clear();
+    app.view.search.close();
     app.view.pages_bookmarked_only = false;
     app.view.pages_select_mode = false;
     app.view.selected_page_indices.clear();

@@ -8757,6 +8757,7 @@ pub fn show(app: &mut DrawCraftApp, ui: &mut egui::Ui) {
                 }
             }
             paint_laser_pointer(app, ui.ctx(), &p, xf);
+            crate::search_bar::paint_highlights(app, &p.with_clip_rect(page_rect), xf, &t);
 
             if input_active {
                 update_canvas_cursor_icon(app, ui, &resp);
@@ -8766,6 +8767,7 @@ pub fn show(app: &mut DrawCraftApp, ui: &mut egui::Ui) {
             render_selected_object_outline(app, &p, xf, &t);
             render_inline_text_editor(app, ui, &p, xf, avail, &t);
             render_floating_canvas_pills(app, ui.ctx(), avail, &t);
+            crate::search_bar::show(app, ui.ctx(), avail, &t);
             render_canvas_error_banners(app, ui.ctx(), avail, &t);
         });
 }

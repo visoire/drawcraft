@@ -106,10 +106,17 @@ pub fn detect_shortcut(i: &egui::InputState, in_editor: bool) -> Option<StudySho
 pub(crate) fn execute_shortcut(app: &mut DrawCraftApp, shortcut: StudyShortcut) {
     match shortcut {
         StudyShortcut::CommandPalette => open_palette(app, false),
-        StudyShortcut::FindInNotebook => open_palette(app, true),
+        StudyShortcut::FindInNotebook => open_find(app),
         StudyShortcut::FitWidth => fit_width(app),
         StudyShortcut::FitPage => app.view.fit_requested = true,
     }
+}
+
+/// Opens the search bar of the notebook (text on the pages and text of PDF backgrounds).
+fn open_find(app: &mut DrawCraftApp) {
+    crate::canvas::commit_pending_text(app);
+    app.view.study.palette_open = false;
+    app.view.search.open();
 }
 
 fn open_palette(app: &mut DrawCraftApp, find: bool) {
@@ -823,7 +830,7 @@ fn run_palette_action(app: &mut DrawCraftApp, action: PaletteAction) {
         PaletteAction::FitWidth => fit_width(app),
         PaletteAction::StudyTape => toggle_tape_mode(app),
         PaletteAction::Flashcards => app.view.study.flashcards_open = true,
-        PaletteAction::FindInNotebook => open_palette(app, true),
+        PaletteAction::FindInNotebook => open_find(app),
         PaletteAction::ToggleTheme => {
             let next = match app.session.prefs.theme {
                 drawcraft_doc::UiTheme::Dark => drawcraft_doc::UiTheme::Light,
