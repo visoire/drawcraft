@@ -5,6 +5,7 @@
 //! Every mutation goes through `drawcraft-engine` commands; this module only reads the
 //! document to draw it.
 
+use drawcraft_color::PdfFilter;
 use drawcraft_doc::{ReviewGrade, StudyTapeItem};
 use drawcraft_geom::{Affine2, Point};
 use egui::{
@@ -392,11 +393,22 @@ fn toggle_row(ui: &mut egui::Ui, value: &mut bool, label: &str, hint: &str, t: &
     changed
 }
 
-/// Left-handed layout, Pencil-only vs finger drawing and dark PDF pages.
+/// What each PDF page filter does, for a hover hint.
+fn pdf_filter_hint(filter: PdfFilter) -> &'static str {
+    match filter {
+        PdfFilter::None => "Pages as they are.",
+        PdfFilter::Dark => "Inverts page lightness for night reading; colors stay recognizable.",
+        PdfFilter::Oled => {
+            "Like Dark, with pure black paper so an OLED screen switches those pixels off."
+        }
+        PdfFilter::Sepia => "A warm paper tone that is easier on the eyes.",
+    }
+}
+
+/// Left-handed layout and Pencil-only vs finger drawing.
 pub(crate) fn draw_study_prefs_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let mut left = app.session.prefs.left_handed;
     let mut finger = app.session.prefs.finger_drawing;
-    let mut dark_pdf = app.session.prefs.pdf_dark_mode;
     Frame::new()
         .fill(t.panel_bg)
         .stroke(Stroke::new(1.0, t.border))
@@ -405,7 +417,7 @@ pub(crate) fn draw_study_prefs_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t
         .show(ui, |ui| {
             ui.label(RichText::new("Writing and reading").strong().color(t.text));
             ui.label(
-                RichText::new("How the Pencil, your fingers and PDF pages behave.")
+                RichText::new("How the Pencil and your fingers behave.")
                     .size(12.0)
                     .color(t.text_muted),
             );
@@ -432,15 +444,6 @@ pub(crate) fn draw_study_prefs_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t
             ) {
                 run(app, "prefs.setStudy", json!({ "left_handed": left }));
             }
-            if toggle_row(
-                ui,
-                &mut dark_pdf,
-                "Dark PDF pages",
-                "Inverts page lightness for night reading; colors and annotations stay readable.",
-                t,
-            ) {
-                run(app, "prefs.setStudy", json!({ "pdf_dark_mode": dark_pdf }));
-            }
             if app.session.prefs.finger_drawing {
                 ui.label(
                     RichText::new("Pencil-only is off: a resting palm may leave marks.")
@@ -451,6 +454,64 @@ pub(crate) fn draw_study_prefs_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t
         });
 }
 
+/// Reading filter for PDF pages: Off, Dark, OLED black or Sepia, with a strength.
+pub(crate) fn draw_pdf_filter_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let filter = app.session.prefs.effective_pdf_filter();
+    let mut strength = app.session.prefs.pdf_filter_strength;
+    Frame::new()
+        .fill(t.panel_bg)
+        .stroke(Stroke::new(1.0, t.border))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.label(RichText::new("PDF page colors").strong().color(t.text));
+            ui.label(
+                RichText::new(
+                    "Changes how PDF pages look while you read. Exports keep the original colors.",
+                )
+                .size(12.0)
+                .color(t.text_muted),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for option in PdfFilter::ALL {
+                    let resp = ui
+                        .add_sized(
+                            vec2(88.0, ROW_HEIGHT),
+                            egui::Button::selectable(
+                                filter == option,
+                                RichText::new(option.label()).color(t.text),
+                            ),
+                        )
+                        .on_hover_text(pdf_filter_hint(option));
+                    if resp.clicked() && filter != option {
+                        run(
+                            app,
+                            "prefs.setStudy",
+                            json!({ "pdf_filter": option.name() }),
+                        );
+                    }
+                }
+            });
+            if filter != PdfFilter::None {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(ROW_HEIGHT);
+                    ui.label(RichText::new("Strength").color(t.text_muted));
+                    let resp = ui.add(
+                        egui::Slider::new(&mut strength, 0.0..=1.0)
+                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                    );
+                    if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                        run(
+                            app,
+                            "prefs.setStudy",
+                            json!({ "pdf_filter_strength": strength }),
+                        );
+                    }
+                });
+            }
+        });
+}
 // ---------------------------------------------------------------------------------------------
 // Flashcards window
 // ---------------------------------------------------------------------------------------------
@@ -912,7 +973,7 @@ fn run_palette_action(app: &mut DrawCraftApp, action: PaletteAction) {
             run(app, "prefs.setStudy", json!({ "finger_drawing": v }));
         }
         PaletteAction::TogglePdfDark => {
-            let v = !app.session.prefs.pdf_dark_mode;
+            let v = app.session.prefs.effective_pdf_filter() != PdfFilter::Dark;
             run(app, "prefs.setStudy", json!({ "pdf_dark_mode": v }));
         }
     }
@@ -1225,7 +1286,11 @@ fn draw_exit_focus(app: &mut DrawCraftApp, ctx: &egui::Context, t: &Tokens) {
 /// Draws the flashcard window and command palette on top of the editor.
 pub(crate) fn show_overlays(app: &mut DrawCraftApp, ctx: &egui::Context) {
     let t = Tokens::for_theme(app.session.prefs.theme);
-    crate::pdf_view::set_pdf_dark(ctx, app.session.prefs.pdf_dark_mode);
+    crate::pdf_view::set_pdf_filter(
+        ctx,
+        app.session.prefs.effective_pdf_filter(),
+        app.session.prefs.pdf_filter_strength,
+    );
     crate::icons::set_touch_ui(ctx, app.view.study.touch_ui);
     if ctx.input(|i| {
         i.events

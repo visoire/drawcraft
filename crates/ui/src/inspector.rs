@@ -1126,6 +1126,8 @@ pub(crate) fn show_inner(app: &mut DrawCraftApp, ui: &mut egui::Ui) -> Rect {
                         crate::study_ui::draw_study_prefs_card(app, ui, &t);
                         ui.add_space(8.0);
                         draw_app_scale_card(app, ui, &t);
+                        ui.add_space(8.0);
+                        crate::study_ui::draw_pdf_filter_card(app, ui, &t);
                     }
                     SettingsTab::Telemetry => {
                         draw_live_telemetry_card(app, ui, &t);

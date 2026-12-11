@@ -8666,11 +8666,7 @@ pub fn show(app: &mut DrawCraftApp, ui: &mut egui::Ui) {
                 || app.session.doc.custom_image_backdrop.is_some()
             {
                 let base_bg = if app.session.doc.pdf_backdrop.is_some() {
-                    if app.session.prefs.pdf_dark_mode {
-                        Color32::from_gray(drawcraft_color::PDF_DARK_FLOOR as u8)
-                    } else {
-                        Color32::WHITE
-                    }
+                    crate::pdf_view::pdf_sheet_color(ui.ctx())
                 } else {
                     to_color32(paper_colors.background)
                 };

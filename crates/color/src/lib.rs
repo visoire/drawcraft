@@ -14,8 +14,10 @@ use serde::{Deserialize, Serialize};
 
 pub mod theme;
 pub use theme::{
-    PDF_DARK_CEIL, PDF_DARK_FLOOR, ThemeMode, Tokens, invert_color_for_dark,
-    invert_rgba8_buffer_for_dark, invert_rgba8_for_dark,
+    DEFAULT_PDF_FILTER_STRENGTH, MAX_ADJUST_FACTOR, PDF_DARK_CEIL, PDF_DARK_FLOOR, PDF_OLED_FLOOR,
+    PdfFilter, ThemeMode, Tokens, adjust_brightness_rgba8, adjust_contrast_rgba8,
+    invert_color_for_dark, invert_rgba8_buffer_for_dark, invert_rgba8_for_dark,
+    invert_rgba8_with_floor, sanitize_filter_strength, sepia_rgba8,
 };
 
 /// Straight RGBA color with components in `0.0..=1.0`.

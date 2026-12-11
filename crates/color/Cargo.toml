@@ -9,5 +9,8 @@ description = "Straight-RGBA color types, Porter-Duff / Multiply compositing, an
 drawcraft-geom.workspace = true
 serde.workspace = true
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

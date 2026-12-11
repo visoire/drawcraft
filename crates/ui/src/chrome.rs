@@ -53,6 +53,10 @@ pub enum OverflowItem {
     Settings,
 }
 
+fn p_effective_filter(app: &DrawCraftApp) -> drawcraft_color::PdfFilter {
+    app.session.prefs.effective_pdf_filter()
+}
+
 /// Human label for an overflow entry given the current preferences.
 #[must_use]
 pub fn overflow_label(item: OverflowItem, app: &DrawCraftApp) -> String {
@@ -66,7 +70,10 @@ pub fn overflow_label(item: OverflowItem, app: &DrawCraftApp) -> String {
         OverflowItem::DeletePage => "Delete page".to_string(),
         OverflowItem::ClearPage => "Clear page".to_string(),
         OverflowItem::PageFormat => "Page format".to_string(),
-        OverflowItem::PdfDarkMode => format!("Dark PDF pages ({})", on(p.pdf_dark_mode)),
+        OverflowItem::PdfDarkMode => format!(
+            "Dark PDF pages ({})",
+            on(p.effective_pdf_filter() == drawcraft_color::PdfFilter::Dark)
+        ),
         OverflowItem::LeftHanded => format!("Left-handed layout ({})", on(p.left_handed)),
         OverflowItem::FingerDrawing => format!("Draw with finger ({})", on(p.finger_drawing)),
         OverflowItem::Theme => match p.theme {
@@ -126,7 +133,7 @@ pub(crate) fn run_overflow(app: &mut DrawCraftApp, item: OverflowItem) {
             crate::modal::open(app, crate::modal::ActiveModal::NotebookSettings);
         }
         OverflowItem::PdfDarkMode => {
-            let v = !app.session.prefs.pdf_dark_mode;
+            let v = p_effective_filter(app) != drawcraft_color::PdfFilter::Dark;
             run(app, "prefs.setStudy", json!({ "pdf_dark_mode": v }));
         }
         OverflowItem::LeftHanded => {

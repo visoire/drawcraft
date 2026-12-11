@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use drawcraft_color::{
     Color, EARTH_HIGHLIGHTER_PALETTE, EARTH_INK_PALETTE, HIGHLIGHTER_PALETTE, INK_PALETTE,
-    PASTEL_HIGHLIGHTER_PALETTE, PASTEL_INK_PALETTE,
+    PASTEL_HIGHLIGHTER_PALETTE, PASTEL_INK_PALETTE, PdfFilter,
 };
 pub use drawcraft_geom::Point;
 use drawcraft_geom::Rect;
@@ -4211,6 +4211,18 @@ impl InkStroke {
     }
 }
 
+fn is_no_pdf_filter(value: &PdfFilter) -> bool {
+    *value == PdfFilter::None
+}
+
+fn default_pdf_filter_strength() -> f32 {
+    drawcraft_color::DEFAULT_PDF_FILTER_STRENGTH
+}
+
+fn is_full_pdf_filter_strength(value: &f32) -> bool {
+    (*value - drawcraft_color::DEFAULT_PDF_FILTER_STRENGTH).abs() < f32::EPSILON
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -7902,6 +7914,17 @@ pub struct UserStudioConfig {
     /// Invert PDF page lightness for dark reading.
     #[serde(default, skip_serializing_if = "is_false")]
     pub pdf_dark_mode: bool,
+    /// Reading filter for PDF pages. `None` (the default) defers to `pdf_dark_mode`, so
+    /// preferences saved before this field existed behave as they did; see
+    /// [`UserStudioConfig::effective_pdf_filter`].
+    #[serde(default, skip_serializing_if = "is_no_pdf_filter")]
+    pub pdf_filter: PdfFilter,
+    /// How strongly `pdf_filter` is applied, `0.0..=1.0` (full by default).
+    #[serde(
+        default = "default_pdf_filter_strength",
+        skip_serializing_if = "is_full_pdf_filter_strength"
+    )]
+    pub pdf_filter_strength: f32,
     /// Sticker folders, including empty ones (`Parent/Child`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sticker_folders: Vec<String>,
@@ -7945,6 +7968,8 @@ impl Default for UserStudioConfig {
             left_handed: false,
             finger_drawing: false,
             pdf_dark_mode: false,
+            pdf_filter: PdfFilter::None,
+            pdf_filter_strength: drawcraft_color::DEFAULT_PDF_FILTER_STRENGTH,
             scribble_to_erase: false,
             draw_and_hold: true,
             sticker_folders: Vec::new(),
@@ -7967,6 +7992,9 @@ impl UserStudioConfig {
             out.theme = self.theme;
             out.auto_contrast_with_theme = self.auto_contrast_with_theme;
             out.ui_scale = self.ui_scale;
+            out.pdf_filter = self.pdf_filter;
+            out.pdf_filter_strength = self.pdf_filter_strength;
+            out.pdf_dark_mode = self.pdf_dark_mode;
         }
         if !self.sync_toolbar {
             out.pen_sizes = self.pen_sizes;
@@ -7982,6 +8010,34 @@ impl UserStudioConfig {
             out.stylus_buttons = self.stylus_buttons;
         }
         out
+    }
+
+    /// The filter PDF pages are shown with: `pdf_filter` when one is chosen, otherwise Dark when
+    /// the older `pdf_dark_mode` switch is on.
+    #[must_use]
+    pub fn effective_pdf_filter(&self) -> PdfFilter {
+        match self.pdf_filter {
+            PdfFilter::None if self.pdf_dark_mode => PdfFilter::Dark,
+            other => other,
+        }
+    }
+
+    /// Chooses the PDF filter and keeps `pdf_dark_mode` in step, so a device that only knows the
+    /// older switch still sees Dark as on and everything else as off.
+    pub fn set_pdf_filter(&mut self, filter: PdfFilter) {
+        self.pdf_filter = filter;
+        self.pdf_dark_mode = filter == PdfFilter::Dark;
+    }
+
+    /// Turns the older dark-reading switch on or off. On means the Dark filter; off removes a Dark
+    /// or OLED filter and leaves a Sepia choice alone.
+    pub fn set_pdf_dark_mode(&mut self, on: bool) {
+        self.pdf_dark_mode = on;
+        if on {
+            self.pdf_filter = PdfFilter::Dark;
+        } else if matches!(self.pdf_filter, PdfFilter::Dark | PdfFilter::Oled) {
+            self.pdf_filter = PdfFilter::None;
+        }
     }
 
     pub const DEFAULT_PEN_SIZES: [f32; 5] = [2.2, 2.2, 2.2, 14.0, 2.8];
@@ -8560,6 +8616,10 @@ impl UserStudioConfig {
             left_handed: self.left_handed,
             finger_drawing: self.finger_drawing,
             pdf_dark_mode: self.pdf_dark_mode,
+            pdf_filter: self.pdf_filter,
+            pdf_filter_strength: drawcraft_color::sanitize_filter_strength(
+                self.pdf_filter_strength,
+            ),
             scribble_to_erase: self.scribble_to_erase,
             draw_and_hold: self.draw_and_hold,
             sticker_folders,
@@ -9620,6 +9680,94 @@ mod tests {
         assert!(!cfg.saved_elements[0].built_in);
     }
 
+    #[test]
+    fn pdf_filter_defaults_to_the_old_dark_switch_and_stays_out_of_old_files() {
+        let legacy: UserStudioConfig = serde_json::from_str("{}").expect("legacy json");
+        assert_eq!(legacy.pdf_filter, PdfFilter::None);
+        assert_eq!(legacy.effective_pdf_filter(), PdfFilter::None);
+        assert!((legacy.pdf_filter_strength - 1.0).abs() < f32::EPSILON);
+
+        let old_dark: UserStudioConfig =
+            serde_json::from_str(r#"{"pdf_dark_mode": true}"#).expect("old dark json");
+        assert_eq!(old_dark.effective_pdf_filter(), PdfFilter::Dark);
+
+        // Untouched settings write nothing new, so a file from before this field is unchanged.
+        let json = serde_json::to_string(&UserStudioConfig::default()).expect("json");
+        assert!(!json.contains("pdf_filter"), "{json}");
+
+        let sepia: UserStudioConfig =
+            serde_json::from_str(r#"{"pdf_filter": "sepia", "pdf_filter_strength": 0.4}"#)
+                .expect("sepia json");
+        assert_eq!(sepia.effective_pdf_filter(), PdfFilter::Sepia);
+        let json = serde_json::to_string(&sepia).expect("json");
+        assert!(json.contains("\"pdf_filter\":\"sepia\"") && json.contains("pdf_filter_strength"));
+
+        // A name from a newer version reads as off instead of breaking the whole record.
+        let future: UserStudioConfig =
+            serde_json::from_str(r#"{"pdf_filter": "neon"}"#).expect("future json");
+        assert_eq!(future.pdf_filter, PdfFilter::None);
+    }
+
+    #[test]
+    fn the_two_dark_switches_stay_consistent() {
+        let mut cfg = UserStudioConfig::default();
+        cfg.set_pdf_filter(PdfFilter::Dark);
+        assert!(cfg.pdf_dark_mode);
+        cfg.set_pdf_filter(PdfFilter::Oled);
+        assert!(!cfg.pdf_dark_mode, "an older device sees OLED as off");
+        assert_eq!(cfg.effective_pdf_filter(), PdfFilter::Oled);
+        cfg.set_pdf_filter(PdfFilter::None);
+        assert_eq!(cfg.effective_pdf_filter(), PdfFilter::None);
+
+        cfg.set_pdf_dark_mode(true);
+        assert_eq!(cfg.effective_pdf_filter(), PdfFilter::Dark);
+        cfg.set_pdf_dark_mode(false);
+        assert_eq!(cfg.effective_pdf_filter(), PdfFilter::None);
+
+        cfg.set_pdf_filter(PdfFilter::Sepia);
+        cfg.set_pdf_dark_mode(false);
+        assert_eq!(
+            cfg.effective_pdf_filter(),
+            PdfFilter::Sepia,
+            "off leaves sepia alone"
+        );
+    }
+
+    #[test]
+    fn the_filter_follows_appearance_sync_and_its_strength_is_clamped() {
+        let local = UserStudioConfig {
+            sync_appearance: false,
+            pdf_filter: PdfFilter::Sepia,
+            pdf_filter_strength: 0.5,
+            ..UserStudioConfig::default()
+        };
+        let remote = UserStudioConfig {
+            pdf_filter: PdfFilter::Dark,
+            pdf_dark_mode: true,
+            ..UserStudioConfig::default()
+        };
+        let kept = local.adopt_remote(&remote);
+        assert_eq!(kept.effective_pdf_filter(), PdfFilter::Sepia);
+        assert!((kept.pdf_filter_strength - 0.5).abs() < 1e-6);
+
+        let synced = UserStudioConfig {
+            sync_appearance: true,
+            ..local.clone()
+        };
+        assert_eq!(
+            synced.adopt_remote(&remote).effective_pdf_filter(),
+            PdfFilter::Dark
+        );
+
+        for (raw, want) in [(f32::NAN, 1.0), (7.0, 1.0), (-1.0, 0.0), (0.456, 0.46)] {
+            let cfg = UserStudioConfig {
+                pdf_filter_strength: raw,
+                ..UserStudioConfig::default()
+            };
+            let got = cfg.sanitized().pdf_filter_strength;
+            assert!((got - want).abs() < 1e-6, "{raw} -> {got}");
+        }
+    }
     #[test]
     fn wildcard_colors_and_readonly_builtin_palettes_sanitize_cleanly() {
         let def = UserStudioConfig::default();

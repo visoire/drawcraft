@@ -13,7 +13,14 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 - Text recognition in the web app: the same command runs in a web worker with a separate WebAssembly module (about 5 MB, loaded on first use, needs WebAssembly SIMD) and downloads the two model files from `models/ocr/` of the site on first use. The deployed site does not carry the model files yet, so it reports that they are not available; `cargo xtask web` and `web-build` copy them from the folder named by `DRAWCRAFT_OCR_MODELS`. A dense A4 page took about 37 seconds in a desktop Chromium; tablets will be slower. Not yet measured on an iPad.
 - Engine commands `ocr.status` and `ocr.recognizePage`, and a third source `ocr` for `search.notebook`. Searching never starts a recognition.
 
+- More PDF reading filters: besides Dark there are now OLED black (pure black paper) and Sepia, each with a strength from 0 to 100 %, in a new "PDF page colors" card under Settings, Appearance. Engine command `prefs.setStudy` takes `pdf_filter` (`none`, `dark`, `oled`, `sepia`) and `pdf_filter_strength`; `pdf_dark_mode` still works and means Dark. The filter is a display setting only: exports keep the original colors, and photos inside a PDF are filtered along with the page. It follows the "appearance" sync group, so with appearance sync off a device keeps its own PDF filter (this now includes the older `pdf_dark_mode` switch).
+- Pixel filters in `drawcraft-color`: `sepia_rgba8`, `adjust_contrast_rgba8`, `adjust_brightness_rgba8` and `PdfFilter::ink_on_page` (display color of an ink on a filtered page, at least 4.5:1 against the page). Contrast and brightness have no control in the app yet, and the canvas does not apply the ink mapping yet.
+
+### Fixed
+- Importing a backup archive is stricter: an entry that claims a smaller size than it really has can no longer unpack more than the total limit; the notebooks inside a backup and the files inside each notebook have separate limits; a notebook name that appears twice is imported once; an archive with too many files says so instead of talking about the browser.
+
 ### Documentation
+- `docs/adr/0001-realtime-collaboration.md` (proposed): options and a recommendation for shared editing; no code.
 - `docs/THIRD_PARTY_MODELS.md` records the two model files (CC BY-SA 4.0, credit, hashes).
 - `docs/STANDARDS_GAP.md` compares the repository with the shared engineering standards of the sibling projects.
 - ROADMAP: the unshipped items that 1.1.0 listed as shipped are back under "Next".

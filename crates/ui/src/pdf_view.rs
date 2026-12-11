@@ -7,6 +7,7 @@ use std::sync::{Condvar, Mutex};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
+use drawcraft_color::PdfFilter;
 use drawcraft_doc::{
     CustomPaperTemplate, CustomTemplateKind, Document, EmbeddedImageTemplate, EmbeddedPdf,
     NotebookPage, PdfPageBackdrop,
@@ -29,7 +30,7 @@ const PDF_SESSION_IDLE_KEEPALIVE: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct PdfTexKey {
-    kind: u8,
+    kind: u16,
     fingerprint: u64,
     byte_len: usize,
     page_index: usize,
@@ -74,18 +75,61 @@ fn pdf_bytes_fingerprint(bytes: &[u8]) -> u64 {
 }
 
 /// Texture kind for a PDF page rendered normally.
-const KIND_PDF: u8 = 0;
-/// Texture kind for a PDF page whose lightness is inverted for dark reading.
-const KIND_PDF_DARK: u8 = 2;
+const KIND_PDF: u16 = 0;
+/// Texture kinds at or above this value are filtered PDF pages; see [`filter_kind`].
+const KIND_FILTER_BASE: u16 = 0x1000;
 
-/// Records whether PDF pages are shown inverted (set once per frame from the preferences).
-pub(crate) fn set_pdf_dark(ctx: &egui::Context, on: bool) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("drawcraft_pdf_dark"), on));
+/// Texture kind of a page shown with `filter` at `strength`. Filter and strength are both part of
+/// the kind, so changing either one makes the pages render again instead of reusing old ones.
+fn filter_kind(filter: PdfFilter, strength: f32) -> u16 {
+    let pct = (drawcraft_color::sanitize_filter_strength(strength) * 100.0).round() as u16;
+    let code: u16 = match filter {
+        PdfFilter::None => return KIND_PDF,
+        PdfFilter::Dark => 1,
+        PdfFilter::Oled => 2,
+        PdfFilter::Sepia => 3,
+    };
+    if pct == 0 {
+        return KIND_PDF;
+    }
+    KIND_FILTER_BASE + (code << 8) + pct.min(100)
 }
 
-fn pdf_dark(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("drawcraft_pdf_dark")))
-        .unwrap_or(false)
+/// Reverse of [`filter_kind`]; `None` for a page shown as it is.
+fn decode_filter_kind(kind: u16) -> Option<(PdfFilter, f32)> {
+    let rest = kind.checked_sub(KIND_FILTER_BASE)?;
+    let filter = match rest >> 8 {
+        1 => PdfFilter::Dark,
+        2 => PdfFilter::Oled,
+        3 => PdfFilter::Sepia,
+        _ => return None,
+    };
+    Some((filter, f32::from(rest & 0xFF) / 100.0))
+}
+
+/// Records how PDF pages are tinted (set once per frame from the preferences).
+pub(crate) fn set_pdf_filter(ctx: &egui::Context, filter: PdfFilter, strength: f32) {
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique("drawcraft_pdf_filter"),
+            (filter, drawcraft_color::sanitize_filter_strength(strength)),
+        );
+    });
+}
+
+fn pdf_filter(ctx: &egui::Context) -> (PdfFilter, f32) {
+    ctx.data(|d| d.get_temp::<(PdfFilter, f32)>(egui::Id::unique("drawcraft_pdf_filter")))
+        .unwrap_or((
+            PdfFilter::None,
+            drawcraft_color::DEFAULT_PDF_FILTER_STRENGTH,
+        ))
+}
+
+/// Color a blank page sheet has under the current filter; the sheet shows while a page renders.
+pub(crate) fn pdf_sheet_color(ctx: &egui::Context) -> egui::Color32 {
+    let (filter, strength) = pdf_filter(ctx);
+    let px = filter.apply_rgba8([255, 255, 255, 255], strength);
+    egui::Color32::from_rgb(px[0], px[1], px[2])
 }
 
 fn cache_id_for_backdrop(is_thumb: bool) -> egui::Id {
@@ -116,8 +160,8 @@ fn insert_rendered_texture(
         return;
     };
 
-    if key.kind == KIND_PDF_DARK {
-        drawcraft_color::invert_rgba8_buffer_for_dark(&mut rendered.rgba);
+    if let Some((filter, strength)) = decode_filter_kind(key.kind) {
+        filter.apply_buffer(&mut rendered.rgba, strength);
     }
     let color_image = egui::ColorImage::from_rgba_unmultiplied(
         [rendered.width as usize, rendered.height as usize],
@@ -501,7 +545,7 @@ fn lookup_fallback_canvas_texture(
     fingerprint: u64,
     byte_len: usize,
     page_index: usize,
-    kind: u8,
+    kind: u16,
 ) -> Option<egui::TextureId> {
     for is_thumb in [false, true] {
         let cache_id = cache_id_for_backdrop(is_thumb);
@@ -542,11 +586,8 @@ fn resolve_backdrop_texture(
 ) -> Option<egui::TextureId> {
     pump_completed_renders(ctx);
     let fp = pdf_bytes_fingerprint(&pdf.bytes);
-    let kind = if pdf_dark(ctx) {
-        KIND_PDF_DARK
-    } else {
-        KIND_PDF
-    };
+    let (filter, strength) = pdf_filter(ctx);
+    let kind = filter_kind(filter, strength);
     let key = PdfTexKey {
         kind,
         fingerprint: fp,
@@ -893,4 +934,57 @@ pub(crate) fn render_floating_error_banner(
                 });
         });
     dismiss
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_filter_and_strength_has_its_own_texture_kind_that_decodes_back() {
+        assert_eq!(filter_kind(PdfFilter::None, 1.0), KIND_PDF);
+        assert_eq!(
+            filter_kind(PdfFilter::Dark, 0.0),
+            KIND_PDF,
+            "zero strength shows the page as it is"
+        );
+        let mut seen = std::collections::HashSet::new();
+        for filter in [PdfFilter::Dark, PdfFilter::Oled, PdfFilter::Sepia] {
+            for pct in 1..=100_u16 {
+                let strength = f32::from(pct) / 100.0;
+                let kind = filter_kind(filter, strength);
+                assert!(kind >= KIND_FILTER_BASE);
+                assert!(seen.insert(kind), "{filter:?} {pct}% repeats a kind");
+                let (back, back_strength) = decode_filter_kind(kind).expect("decodes");
+                assert_eq!(back, filter);
+                assert!(
+                    (back_strength - strength).abs() < 0.006,
+                    "{strength} -> {back_strength}"
+                );
+            }
+        }
+        assert_eq!(decode_filter_kind(KIND_PDF), None);
+        assert_eq!(
+            decode_filter_kind(1),
+            None,
+            "custom image kind is not a filter"
+        );
+        assert_eq!(decode_filter_kind(u16::MAX), None);
+    }
+
+    #[test]
+    fn the_page_sheet_follows_the_filter_and_its_strength() {
+        let ctx = egui::Context::default();
+        assert_eq!(pdf_sheet_color(&ctx), egui::Color32::WHITE);
+        set_pdf_filter(&ctx, PdfFilter::Dark, 1.0);
+        assert_eq!(pdf_sheet_color(&ctx), egui::Color32::from_gray(26));
+        set_pdf_filter(&ctx, PdfFilter::Oled, 1.0);
+        assert_eq!(pdf_sheet_color(&ctx), egui::Color32::BLACK);
+        set_pdf_filter(&ctx, PdfFilter::Dark, 0.5);
+        let half = pdf_sheet_color(&ctx);
+        assert!(half.r() > 26 && half.r() < 255, "{half:?}");
+        set_pdf_filter(&ctx, PdfFilter::Sepia, f32::NAN);
+        let sepia = pdf_sheet_color(&ctx);
+        assert!(sepia.b() < sepia.r(), "{sepia:?}");
+    }
 }
