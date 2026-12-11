@@ -492,6 +492,29 @@ impl Affine2 {
     }
 }
 
+/// Cleans a movement delta from an input device: non-finite components become `0` and the
+/// length is capped at `max_len` (keeping the direction). A non-finite or negative `max_len`
+/// allows no movement.
+#[must_use]
+pub fn sanitize_delta(dx: f64, dy: f64, max_len: f64) -> Vec2 {
+    let clean = |v: f64| if v.is_finite() { v } else { 0.0 };
+    let (dx, dy) = (clean(dx), clean(dy));
+    let max_len = if max_len.is_finite() {
+        max_len.max(0.0)
+    } else {
+        0.0
+    };
+    let len = dx.hypot(dy);
+    if len <= max_len {
+        return Vec2::new(dx, dy);
+    }
+    if !len.is_finite() || len <= 0.0 {
+        return Vec2::ZERO;
+    }
+    let s = max_len / len;
+    Vec2::new(dx * s, dy * s)
+}
+
 /// Shortest distance from `p` to segment `[a, b]` and the clamped projection parameter `t` in `0..=1`.
 #[inline]
 pub fn distance_to_segment(p: Point, a: Point, b: Point) -> (f64, f64) {
@@ -625,6 +648,21 @@ pub fn rdp_indices(points: &[Point], epsilon: f64) -> Vec<usize> {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitize_delta_drops_bad_parts_and_caps_the_length() {
+        assert_eq!(sanitize_delta(3.0, 4.0, 10.0), Vec2::new(3.0, 4.0));
+        assert_eq!(sanitize_delta(f64::NAN, 4.0, 10.0), Vec2::new(0.0, 4.0));
+        assert_eq!(
+            sanitize_delta(f64::INFINITY, f64::NEG_INFINITY, 10.0),
+            Vec2::ZERO
+        );
+        let capped = sanitize_delta(300.0, 400.0, 50.0);
+        assert!((capped.x - 30.0).abs() < 1e-12 && (capped.y - 40.0).abs() < 1e-12);
+        assert_eq!(sanitize_delta(1e308, 1e308, 10.0).len().round(), 10.0);
+        assert_eq!(sanitize_delta(3.0, 4.0, f64::NAN), Vec2::ZERO);
+        assert_eq!(sanitize_delta(3.0, 4.0, -1.0), Vec2::ZERO);
+    }
 
     #[test]
     fn segment_distance_handles_degenerate_and_endpoints() {

@@ -37,8 +37,9 @@ use drawcraft_format::{
     save_document, save_document_bytes, save_package_bytes,
 };
 use drawcraft_geom::Point;
-use drawcraft_paint::eraser::erase_along_path_filtered;
+use drawcraft_paint::eraser::erase_strokes_and_highlighter_shapes;
 use drawcraft_paint::recognize_drawn_shape;
+use drawcraft_paint::{Scribble, evaluate_scribble_erase};
 use image::ImageDecoder;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -310,7 +311,22 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "stroke.erase",
         label: "Erase Strokes",
-        description: "Run Stroke or Precision eraser along a point path",
+        description: "Run Stroke or Precision eraser along a point path; highlighter shapes are erased too",
+    },
+    CommandSpec {
+        id: "stroke.scribbleErase",
+        label: "Scribble Erase",
+        description: "Treat a pen path as a scribble and erase the ink it covers without drawing it",
+    },
+    CommandSpec {
+        id: "pen.setScribbleToErase",
+        label: "Scribble to Erase",
+        description: "Turn on or off erasing ink by scribbling quickly over it with a pen",
+    },
+    CommandSpec {
+        id: "pen.setDrawAndHold",
+        label: "Draw and Hold",
+        description: "Turn on or off turning a held stroke into a clean shape",
     },
     CommandSpec {
         id: "edit.undo",
@@ -1299,6 +1315,9 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "selection.update" => cmd_update_selection(session, id, params),
         "selection.delete" => cmd_delete_selection(session, id, params),
         "stroke.erase" => cmd_stroke_erase(session, id, params),
+        "stroke.scribbleErase" => cmd_stroke_scribble_erase(session, id, params),
+        "pen.setScribbleToErase" => cmd_pen_toggle(session, id, params, PenToggle::ScribbleToErase),
+        "pen.setDrawAndHold" => cmd_pen_toggle(session, id, params, PenToggle::DrawAndHold),
         "stroke.recognizeShape" => cmd_stroke_recognize_shape(session, id, params),
         "text.toggleCheckbox" => cmd_text_toggle_checkbox(session, id, params),
         "selection.copy" => cmd_selection_copy(session, id, params),
@@ -1403,6 +1422,8 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
             || id == "styleFavorite.delete"
             || id == "theme.set"
             || id == "prefs.setStudy"
+            || id == "pen.setScribbleToErase"
+            || id == "pen.setDrawAndHold"
             || id == "stylus.setButtons"
             || id.starts_with("library.")
             || id.starts_with("template.")
@@ -2847,15 +2868,17 @@ fn cmd_stroke_erase(session: &mut Session, id: &str, params: &Value) -> Result<V
         .unwrap_or(session.eraser_highlighter_only);
     let before = Arc::clone(&session.doc);
     let mut next = (*session.doc).clone();
-    let (updated, changed) = erase_along_path_filtered(
+    let (strokes, shapes, changed) = erase_strokes_and_highlighter_shapes(
         &next.strokes,
+        &next.shapes,
         &clean_path,
         mode,
         highlighter_only,
         &mut next.next_stroke_id,
     );
     if changed {
-        next.strokes = updated;
+        next.strokes = strokes;
+        next.shapes = shapes;
         next.sync_active_to_pages();
         session.history.record("Erase", before);
         session.doc = Arc::new(next);
@@ -2863,6 +2886,85 @@ fn cmd_stroke_erase(session: &mut Session, id: &str, params: &Value) -> Result<V
         session.bump_revision();
     }
     Ok(json!({ "changed": changed, "strokeCount": session.doc.strokes.len() }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScribbleEraseParams {
+    points: Vec<StrokeSample>,
+    /// Pen width in page pixels; defaults to the active pen.
+    pen_size: Option<f32>,
+    /// Canvas zoom the scribble was drawn at; defaults to the session zoom.
+    zoom: Option<f64>,
+}
+
+fn cmd_stroke_scribble_erase(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: ScribbleEraseParams = parse_params(id, params)?;
+    if p.points.is_empty() {
+        return Err(invalid(id, "points must not be empty"));
+    }
+    if p.points.len() > MAX_COMMAND_POINTS {
+        return Err(invalid(id, "points exceed maximum stroke sample cap"));
+    }
+    if !p.points.iter().all(|s| s.x.is_finite() && s.y.is_finite()) {
+        return Err(invalid(id, "points contain non-finite coordinates"));
+    }
+    let pen_size = p.pen_size.unwrap_or_else(|| session.active_pen().size);
+    let zoom = p.zoom.unwrap_or_else(|| f64::from(session.zoom));
+    if !(pen_size.is_finite() && pen_size > 0.0 && zoom.is_finite() && zoom > 0.0) {
+        return Err(invalid(id, "pen_size and zoom must be finite and positive"));
+    }
+    let samples: Vec<StrokeSample> = p.points.into_iter().map(StrokeSample::sanitized).collect();
+    let plan = evaluate_scribble_erase(
+        &Scribble {
+            samples: &samples,
+            // The explicit command always reads the path as ink, whatever pen is active.
+            pen_kind: PenKind::FountainPen,
+            pen_size,
+            zoom,
+        },
+        &session.doc.strokes,
+        &session.doc.shapes,
+    );
+    let (strokes, shapes) = session.erase_scribble_targets(&plan).unwrap_or((0, 0));
+    Ok(json!({
+        "erased": strokes + shapes > 0,
+        "erasedStrokes": strokes,
+        "erasedShapes": shapes,
+    }))
+}
+
+#[derive(Clone, Copy)]
+enum PenToggle {
+    ScribbleToErase,
+    DrawAndHold,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PenToggleParams {
+    enabled: bool,
+}
+
+fn cmd_pen_toggle(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+    toggle: PenToggle,
+) -> Result<Value, EngineError> {
+    let p: PenToggleParams = parse_params(id, params)?;
+    let slot = match toggle {
+        PenToggle::ScribbleToErase => &mut session.prefs.scribble_to_erase,
+        PenToggle::DrawAndHold => &mut session.prefs.draw_and_hold,
+    };
+    *slot = p.enabled;
+    let _ = session.save_prefs();
+    session.bump_revision();
+    Ok(json!({ "enabled": p.enabled }))
 }
 
 fn cmd_undo(session: &mut Session) -> Result<Value, EngineError> {

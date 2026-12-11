@@ -1346,8 +1346,7 @@ fn handle_pan_and_zoom(app: &mut DrawCraftApp, ui: &mut egui::Ui, resp: &egui::R
     if mid_drag || space_drag || stylus_pan_drag {
         cancel_camera_glide(app);
         let delta = ui.input(|i| i.pointer.delta());
-        app.view.pan[0] += f64::from(delta.x);
-        app.view.pan[1] += f64::from(delta.y);
+        pan_view_by(app, f64::from(delta.x), f64::from(delta.y));
         app.view.pan_dragging = true;
     } else if !ui.input(|i| i.pointer.any_down()) {
         app.view.pan_dragging = false;
@@ -1370,8 +1369,11 @@ fn handle_pan_and_zoom(app: &mut DrawCraftApp, ui: &mut egui::Ui, resp: &egui::R
         if (moved || zoomed) && (resp.hovered() || resp.rect.contains(mt.center_pos)) {
             cancel_camera_glide(app);
             if moved {
-                app.view.pan[0] += f64::from(mt.translation_delta.x);
-                app.view.pan[1] += f64::from(mt.translation_delta.y);
+                pan_view_by(
+                    app,
+                    f64::from(mt.translation_delta.x),
+                    f64::from(mt.translation_delta.y),
+                );
                 xf = page_affine(app);
             }
             if zoomed {
@@ -1394,10 +1396,19 @@ fn handle_pan_and_zoom(app: &mut DrawCraftApp, ui: &mut egui::Ui, resp: &egui::R
             apply_zoom_around_anchor(app, &mut xf, anchor_pt, factor);
         } else if scroll.length_sq() > 0.01 && !modifiers.ctrl {
             cancel_camera_glide(app);
-            app.view.pan[0] += f64::from(scroll.x);
-            app.view.pan[1] += f64::from(scroll.y);
+            pan_view_by(app, f64::from(scroll.x), f64::from(scroll.y));
         }
     }
+}
+
+/// Largest view movement accepted from one input event, in screen pixels.
+const MAX_PAN_STEP: f64 = 4096.0;
+
+/// Moves the view by an input delta; broken deltas (NaN, huge jumps) cannot lose the page.
+fn pan_view_by(app: &mut DrawCraftApp, dx: f64, dy: f64) {
+    let step = drawcraft_geom::sanitize_delta(dx, dy, MAX_PAN_STEP);
+    app.view.pan[0] += step.x;
+    app.view.pan[1] += step.y;
 }
 
 const MIN_TOUCH_CONTACT_PRESSURE: f32 = 0.02;
@@ -9016,6 +9027,18 @@ mod tests {
         };
         let out = ctx.run_ui(raw, |ui| app.show_ui(ui));
         out.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn broken_pan_deltas_never_lose_the_page() {
+        let mut app = DrawCraftApp::default();
+        app.view.pan = [10.0, 20.0];
+        pan_view_by(&mut app, f64::NAN, 5.0);
+        assert_eq!(app.view.pan, [10.0, 25.0]);
+        pan_view_by(&mut app, f64::INFINITY, f64::INFINITY);
+        assert_eq!(app.view.pan, [10.0, 25.0]);
+        pan_view_by(&mut app, 1e12, 0.0);
+        assert_eq!(app.view.pan, [10.0 + MAX_PAN_STEP, 25.0]);
     }
 
     fn setup_editor_app(ctx: &egui::Context) -> DrawCraftApp {

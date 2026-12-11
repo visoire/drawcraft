@@ -7820,6 +7820,11 @@ pub struct UserStudioConfig {
     /// Invert PDF page lightness for dark reading.
     #[serde(default, skip_serializing_if = "is_false")]
     pub pdf_dark_mode: bool,
+    /// A quick back-and-forth scribble over ink erases that ink instead of drawing (off by default).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub scribble_to_erase: bool,
+    /// Holding the pen still at the end of a stroke turns it into a clean shape (on by default).
+    pub draw_and_hold: bool,
 }
 
 impl Default for UserStudioConfig {
@@ -7851,6 +7856,8 @@ impl Default for UserStudioConfig {
             left_handed: false,
             finger_drawing: false,
             pdf_dark_mode: false,
+            scribble_to_erase: false,
+            draw_and_hold: true,
         }
     }
 }
@@ -8430,6 +8437,8 @@ impl UserStudioConfig {
             left_handed: self.left_handed,
             finger_drawing: self.finger_drawing,
             pdf_dark_mode: self.pdf_dark_mode,
+            scribble_to_erase: self.scribble_to_erase,
+            draw_and_hold: self.draw_and_hold,
         }
     }
 }

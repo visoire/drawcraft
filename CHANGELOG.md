@@ -20,6 +20,9 @@ Planned as 1.1.0: self-hosted sync, three-way merge and live sync, plus groups, 
 - PDF export adds an outline entry for every bookmarked page, keeps the source PDF's page labels, and writes document info (notebook title plus the source PDF's author, subject, keywords and creator).
 - `export.pdf`, `export.png` and `export.svg` accept `scope` (`all`, `current`, `range` with `from`/`to`, `list` with `pages`); `split: true` writes one file per page (`name-01.pdf`, ...).
 - Vector images export as SVG inside SVG files and are rendered at twice their page size in PDF files.
+- Scribble to erase (off by default, `pen.setScribbleToErase`): a quick back-and-forth scribble with a pen over ink erases that ink in one undo step instead of drawing; `stroke.scribbleErase` does the same for a given path. Highlighters never scribble-erase, and ink touched only by the turnarounds stays.
+- Draw & Hold keeps corners: holding a stroke made of straight runs straightens each run instead of drawing one line from start to end, and the moving end snaps to 45 degree steps. `pen.setDrawAndHold` turns Draw & Hold off.
+- The eraser also erases highlighter shapes; the precision eraser trims an unfilled one along its outline.
 
 ### Changed
 - Content hash scheme 3 covers every synced field; clients and server negotiate it with the `x-drawcraft-hash-scheme` header, and DrawCraft 1.0 clients keep scheme 2. After the update, notebooks with images, reveal tapes or flashcards upload once; other unchanged notebooks stay in sync without an upload.
@@ -32,6 +35,8 @@ Planned as 1.1.0: self-hosted sync, three-way merge and live sync, plus groups, 
 - Tests: three account-dialog test literals and several test fixtures in `ui`, `compose`, `format` and `sync-protocol` were extended with the new protocol and document fields (no behaviour change); the `.pcraft` and container-tag tests now also assert that draw order, groups and SVGs are kept. The PDF-backdrop export test now expects the source page copied as vectors instead of a rendered image, because that behaviour changed.
 
 ### Fixed
+- The stroke eraser missed lines it crossed between two far-apart samples of a fast swipe; erased pieces keep their draw order and group.
+- A broken pan delta from an input device (NaN or a huge jump) can no longer move the page out of view.
 - Changes to images, reveal tapes and flashcards were never uploaded, because the content hash did not cover them.
 - `.pcraft` files with draw order were rejected or misread as study items.
 - Conflict copy titles no longer stack suffixes.

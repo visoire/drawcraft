@@ -359,6 +359,27 @@ mod tests {
     }
 
     #[test]
+    fn a_palm_resting_through_a_pencil_stroke_never_pans_or_draws() {
+        let mut p = PalmRejection::new(PalmMode::PencilOnly);
+        down(&mut p, InputKind::Stylus, 1, 0.0);
+        assert_eq!(
+            down(&mut p, InputKind::Touch, 2, 10.0).role,
+            PointerRole::Ignore
+        );
+        p.pointer_up(1, 500.0);
+        // Long after the pencil lifted, the same palm still moves without effect.
+        assert_eq!(
+            p.pointer_move(2, 140.0, 160.0, 2_000.0),
+            PointerRole::Ignore
+        );
+        assert_eq!(p.pointer_up(2, 2_100.0), None);
+        assert_eq!(
+            down(&mut p, InputKind::Touch, 3, 5_000.0).role,
+            PointerRole::Pan
+        );
+    }
+
+    #[test]
     fn finger_mode_draws_with_one_finger_and_pans_with_two() {
         let mut p = PalmRejection::new(PalmMode::PencilAndFinger);
         assert_eq!(
