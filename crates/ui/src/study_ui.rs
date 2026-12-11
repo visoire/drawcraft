@@ -293,6 +293,27 @@ fn place_tape(app: &mut DrawCraftApp, xf: Affine2, a: Pos2, b: Pos2) {
     );
 }
 
+/// Reads the printed text of the current page (its PDF background, else its first picture) so that
+/// the search bar finds it. The result stays in the session only. Runs on the interface thread: a
+/// page takes a second or two on a desktop computer.
+fn read_page_text(app: &mut DrawCraftApp) {
+    let page = app.session.doc.active_page_index();
+    app.view.study.status = Some(
+        match app
+            .session
+            .execute("ocr.recognizePage", &json!({ "page": page }))
+        {
+            Ok(v) => match v["lines"].as_u64().unwrap_or(0) {
+                0 => "No printed text found on this page.".to_string(),
+                1 => "Read 1 line of text on this page. Search can find it now.".to_string(),
+                n => format!("Read {n} lines of text on this page. Search can find them now."),
+            },
+            Err(drawcraft_engine::EngineError::InvalidParams { reason, .. }) => reason,
+            Err(other) => other.to_string(),
+        },
+    );
+}
+
 /// Executes an engine command and keeps its error (if any) for the status line.
 fn run(app: &mut DrawCraftApp, id: &str, params: serde_json::Value) -> Option<serde_json::Value> {
     match app.session.execute(id, &params) {
@@ -734,6 +755,7 @@ enum PaletteAction {
     ToggleFingerDrawing,
     TogglePdfDark,
     FindInNotebook,
+    ReadPageText,
 }
 
 const PALETTE_ACTIONS: &[(PaletteAction, &str, &str)] = &[
@@ -752,6 +774,7 @@ const PALETTE_ACTIONS: &[(PaletteAction, &str, &str)] = &[
         "Find in notebook",
         "Cmd/Ctrl+F",
     ),
+    (PaletteAction::ReadPageText, "Read text on this page", ""),
     (PaletteAction::ToggleTheme, "Switch light or dark theme", ""),
     (
         PaletteAction::ToggleLeftHanded,
@@ -831,6 +854,7 @@ fn run_palette_action(app: &mut DrawCraftApp, action: PaletteAction) {
         PaletteAction::StudyTape => toggle_tape_mode(app),
         PaletteAction::Flashcards => app.view.study.flashcards_open = true,
         PaletteAction::FindInNotebook => open_find(app),
+        PaletteAction::ReadPageText => read_page_text(app),
         PaletteAction::ToggleTheme => {
             let next = match app.session.prefs.theme {
                 drawcraft_doc::UiTheme::Dark => drawcraft_doc::UiTheme::Light,
@@ -1183,6 +1207,89 @@ pub(crate) fn show_overlays(app: &mut DrawCraftApp, ctx: &egui::Context) {
     }
     if app.view.study.palette_open {
         draw_palette(app, ctx, &t);
+    }
+}
+
+#[cfg(test)]
+mod ocr_tests {
+    use super::*;
+    use crate::PlatformHooks;
+    use drawcraft_doc::{Document, PageImage};
+    use drawcraft_engine::Session;
+    use drawcraft_ocr::{OcrError, OcrLine, OcrPage, Recognizer};
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct TwoLines;
+
+    impl Recognizer for TwoLines {
+        fn recognize(&self, _: &[u8], width: u32, height: u32) -> Result<OcrPage, OcrError> {
+            let line = |t: &str| OcrLine {
+                text: t.to_string(),
+                rect: [0.0, 0.0, 10.0, 10.0],
+                words: Vec::new(),
+            };
+            Ok(OcrPage::from_lines(
+                width,
+                height,
+                vec![line("a"), line("b")],
+            ))
+        }
+    }
+
+    fn app_with_picture() -> DrawCraftApp {
+        let rgba = vec![255u8; 8 * 8 * 4];
+        let png = drawcraft_raster::png_encode(8, 8, &rgba).unwrap();
+        let mut doc = Document {
+            images: vec![Arc::new(PageImage {
+                width: 80.0,
+                height: 80.0,
+                pixel_width: 8,
+                pixel_height: 8,
+                png_bytes: Arc::new(png),
+                ..PageImage::default()
+            })],
+            ..Document::default()
+        };
+        doc.sync_active_to_pages();
+        DrawCraftApp::new(Session::new(doc), PlatformHooks::default())
+    }
+
+    #[test]
+    fn without_a_recognizer_the_status_line_explains_it_in_plain_words() {
+        let mut app = app_with_picture();
+        read_page_text(&mut app);
+        let status = app.view.study.status.clone().unwrap();
+        assert_eq!(status, "text recognition is not available on this device");
+    }
+
+    #[test]
+    fn reading_a_page_reports_the_number_of_lines_and_search_then_finds_them() {
+        let mut app = app_with_picture();
+        app.session.set_recognizer(Some(Arc::new(TwoLines)));
+        read_page_text(&mut app);
+        assert_eq!(
+            app.view.study.status.as_deref(),
+            Some("Read 2 lines of text on this page. Search can find them now.")
+        );
+        let hits = app
+            .session
+            .execute("search.notebook", &json!({"query": "b"}))
+            .unwrap();
+        assert_eq!(hits["hits"].as_array().unwrap().len(), 1);
+        assert_eq!(hits["hits"][0]["source"], "ocr");
+    }
+
+    #[test]
+    fn a_page_with_nothing_to_read_says_so() {
+        let mut app = DrawCraftApp::new(Session::default(), PlatformHooks::default());
+        app.session.set_recognizer(Some(Arc::new(TwoLines)));
+        read_page_text(&mut app);
+        let status = app.view.study.status.clone().unwrap();
+        assert!(
+            status.contains("no PDF background and no picture"),
+            "{status}"
+        );
     }
 }
 

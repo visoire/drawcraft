@@ -9,7 +9,11 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 - Search in the notebook (Cmd/Ctrl+F, or the magnifier in the top bar): a bar on the canvas finds text in text boxes and in the text of PDF backgrounds, shows a hit counter, jumps between hits with Enter, Shift+Enter or the arrow buttons, and marks the hits on the page. It replaces the command-palette Find, which listed one text box per page.
 - Engine command `search.notebook` finds text in notebook text items and in the text of PDF page backgrounds, a few pages per call, with the matched rectangle in page points. PDF text is read on demand and kept only in the session; nothing is added to saved notebooks or to sync.
 
+- Text recognition for scanned pages and pictures (desktop app, printed text only): the command palette has "Read text on this page", which reads the PDF background of the page, or its first picture, so that the search bar finds the words. It needs two model files, `text-detection.onnx` and `text-recognition.onnx`, in the folder `ocr-models` of the DrawCraft library folder (or in the folder named by `DRAWCRAFT_OCR_MODELS`); they are not part of the download and are checked by SHA-256. The model has no umlauts or ß: search treats `?` in recognized text as any such letter. Results live in the session only. Not available in the web app yet; no PDF export of the recognized text yet.
+- Engine commands `ocr.status` and `ocr.recognizePage`, and a third source `ocr` for `search.notebook`. Searching never starts a recognition.
+
 ### Documentation
+- `docs/THIRD_PARTY_MODELS.md` records the two model files (CC BY-SA 4.0, credit, hashes).
 - `docs/STANDARDS_GAP.md` compares the repository with the shared engineering standards of the sibling projects.
 - ROADMAP: the unshipped items that 1.1.0 listed as shipped are back under "Next".
 

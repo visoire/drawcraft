@@ -12,6 +12,8 @@
 #[cfg(not(target_os = "windows"))]
 mod unix_platform;
 
+mod ocr_models;
+
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]
@@ -286,10 +288,13 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    let session = match library_dir.clone() {
+    let mut session = match library_dir.clone() {
         Some(dir) => Session::open_desktop_library(dir),
         None => Session::default(),
     };
+    if let Some(folder) = ocr_models::model_folder(library_dir.as_deref()) {
+        session.set_recognizer(ocr_models::load_recognizer(&folder));
+    }
 
     let result = eframe::run_native(
         "DrawCraft",

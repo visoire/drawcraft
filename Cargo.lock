@@ -872,12 +872,15 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 name = "drawcraft"
 version = "1.1.0"
 dependencies = [
+ "drawcraft-doc",
  "drawcraft-engine",
+ "drawcraft-ocr",
  "drawcraft-tablet",
  "drawcraft-ui",
  "eframe",
  "egui",
  "log",
+ "serde_json",
 ]
 
 [[package]]
@@ -1082,6 +1085,7 @@ dependencies = [
  "drawcraft-engine",
  "drawcraft-format",
  "drawcraft-geom",
+ "drawcraft-ocr",
  "drawcraft-paint",
  "drawcraft-raster",
  "drawcraft-storage",
