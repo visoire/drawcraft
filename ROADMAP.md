@@ -14,7 +14,7 @@ Installable offline PWA for iPadOS Safari, Android tablets and desktop browsers,
 - Import of PDF, Word, notebook-app backups and `.goodnotes` files (pages only), document-scan cleanup.
 - OPFS / IndexedDB persistence with durable-write acknowledgment; Light and Dark themes.
 
-## Next (v1.1)
+## v1.1.0 (shipped)
 - Self-hosted sync server with three-way merge and live sync (done, see Phase 2).
 - Groups and draw order, vector (SVG) images, PDF export that keeps the source pages, export scopes, scribble to erase, sticker packs (done).
 - Floating tool-options bar, lasso filters, eraser sub-modes, page-sidebar outline and bookmark tabs, scroll direction, toolbar customization.

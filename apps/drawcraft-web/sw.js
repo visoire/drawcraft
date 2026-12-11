@@ -6,7 +6,7 @@
  * - Never intercepts cross-origin requests (sync servers keep their own credentials).
  * Bump CACHE_VERSION on every release so old caches are removed.
  */
-const CACHE_VERSION = 'drawcraft-shell-v1';
+const CACHE_VERSION = 'drawcraft-shell-v2';
 const PRECACHE = [
   './',
   'index.html',

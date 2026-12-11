@@ -4,7 +4,9 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
-Planned as 1.1.0: self-hosted sync, three-way merge and live sync, plus groups, draw order and vector images in the document model.
+## [1.1.0] - 2026-12-11
+
+Self-hosted sync with three-way merge and live sync, plus groups, draw order and vector images in the document model, PDF export that keeps the source pages, scribble to erase and sticker packs.
 
 ### Added
 - Self-hosted sync server `drawcraft-server` (headless): accounts, notebooks, folders, preferences and account trash, with admin commands `status`, `users`, `reset-password`, `delete-user`, `restore-user`, `cleanup-trash` and `migrate`.
@@ -25,6 +27,7 @@ Planned as 1.1.0: self-hosted sync, three-way merge and live sync, plus groups, 
 - The eraser also erases highlighter shapes; the precision eraser trims an unfilled one along its outline.
 - Sticker folders: `element.folderCreate`, `element.folderRename` and `element.folderDelete` manage nested folders (`Parent/Child`, names that differ only in case are one folder); `element.setFolder` moves a sticker, `element.rename` renames it, and `element.save` takes an optional `folder`.
 - Sticker packs: `element.exportPack` writes user stickers with their folders to a `.dcraftstickers` file (all, one folder, or chosen stickers); `element.importPack` adds a pack, skips stickers already in the library and stops at the sticker limit. Packs from the sibling project (`PCST`, version 1) can be imported too.
+- Version 1.1.0; the web app's offline cache is renewed once after the update.
 - Documentation: `docs/self-hosted-sync-server.md` (install, options, reverse proxy, backup, admin), `docs/API.md`, `docs/SYNC_PROTOCOL.md` and `docs/FILE_FORMAT.md`; README, architecture, roadmap and security policy describe the server.
 - `sync.setPreferenceSync` chooses per device whether appearance (theme, UI scale, contrast) and toolbar settings (palettes, pen sizes, presets, favorites, stylus buttons) are taken from other devices; both stay on by default.
 
