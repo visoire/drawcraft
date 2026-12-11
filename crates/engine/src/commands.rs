@@ -7,9 +7,9 @@ use std::sync::Arc;
 use drawcraft_color::Color;
 use drawcraft_compose::svg;
 use drawcraft_compose::{
-    PdfDocumentSummary, PdfError, PdfPageRenderer, RenderedPdfPage, export_notebook_pdf,
-    export_notebook_pdf_pages, inspect_pdf, render_document, render_document_svg,
-    render_pdf_page_rgba, with_pdf_renderer,
+    PdfDocumentSummary, PdfError, PdfInkMode, PdfPageRenderer, RenderedPdfPage,
+    export_notebook_pdf, export_notebook_pdf_pages, export_notebook_pdf_pages_with, inspect_pdf,
+    render_document, render_document_svg, render_pdf_page_rgba, with_pdf_renderer,
 };
 use drawcraft_doc::{
     BUILTIN_PALETTE_CLASSIC_ID, BufferAveraging, BufferPreprocessor, ColorPalettePreset,
@@ -246,7 +246,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "export.pdf",
         label: "Export Notebook (PDF)",
-        description: "Export every notebook page, including text and shapes, to a multi-page PDF",
+        description: "Export notebook pages, including text and shapes, to a multi-page PDF; pdf_mode annotations writes strokes as editable PDF ink annotations",
     },
     CommandSpec {
         id: "stroke.draw",
@@ -1302,6 +1302,9 @@ struct SaveOrExportParams {
     to: Option<usize>,
     /// Write one file per page (`<name>-<page>.<ext>`).
     split: Option<bool>,
+    /// PDF only: `flatten` (default) draws strokes into the page; `annotations` writes them as
+    /// separate `/Ink` annotations on pages copied from a source PDF.
+    pdf_mode: Option<String>,
 }
 
 /// Target placement when importing a PDF file.
@@ -5686,26 +5689,47 @@ fn cmd_export_svg(session: &mut Session, id: &str, params: &Value) -> Result<Val
     Ok(json!({ "path": written, "bytes": svg.len() }))
 }
 
+fn parse_pdf_mode(id: &str, raw: Option<&str>) -> Result<PdfInkMode, EngineError> {
+    match raw {
+        None | Some("flatten") => Ok(PdfInkMode::Flatten),
+        Some("annotations") => Ok(PdfInkMode::Annotations),
+        Some(other) => Err(invalid(
+            id,
+            format!("unknown pdf_mode `{other}`; use flatten or annotations"),
+        )),
+    }
+}
+
 fn cmd_export_pdf(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: SaveOrExportParams = parse_optional_params(id, params)?;
+    let mode = parse_pdf_mode(id, p.pdf_mode.as_deref())?;
     let pages = export_page_selection(session, id, &p, true)?;
     if p.split == Some(true) {
         return export_split(session, id, &p, &pages, "PDF", |s, page| {
-            Ok(export_notebook_pdf_pages(&s.doc, &[page]))
+            Ok(export_notebook_pdf_pages_with(&s.doc, &[page], mode).bytes)
         });
     }
-    let pdf = export_notebook_pdf_pages(&session.doc, &pages);
+    let export = export_notebook_pdf_pages_with(&session.doc, &pages, mode);
+    let pdf = export.bytes;
     let page_count = pages.len();
-    if p.in_memory == Some(true) {
+    // Only an annotation export can leave strokes flattened, so only it reports them.
+    let flattened = (mode == PdfInkMode::Annotations).then_some(export.flattened_pages);
+    let mut result = if p.in_memory == Some(true) {
         session.last_export_status = Some(format!(
             "Generated {page_count}-page PDF ({} bytes).",
             pdf.len()
         ));
-        return Ok(json!({ "bytes": pdf.len(), "pageCount": page_count }));
+        json!({ "bytes": pdf.len(), "pageCount": page_count })
+    } else {
+        let written = write_export_bytes(id, p.path.as_deref(), &pdf)?;
+        session.last_export_status =
+            Some(format!("Exported {page_count}-page PDF to `{written}`."));
+        json!({ "path": written, "bytes": pdf.len(), "pageCount": page_count })
+    };
+    if let (Some(list), Some(obj)) = (flattened, result.as_object_mut()) {
+        obj.insert("flattenedPages".to_owned(), json!(list));
     }
-    let written = write_export_bytes(id, p.path.as_deref(), &pdf)?;
-    session.last_export_status = Some(format!("Exported {page_count}-page PDF to `{written}`."));
-    Ok(json!({ "path": written, "bytes": pdf.len(), "pageCount": page_count }))
+    Ok(result)
 }
 
 fn cmd_select_tool(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {

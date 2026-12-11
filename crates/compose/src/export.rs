@@ -35,7 +35,7 @@ fn color_hex(c: Color) -> String {
     format!("#{r:02X}{g:02X}{b:02X}")
 }
 
-fn color_rgb_pdf(c: Color) -> String {
+pub(crate) fn color_rgb_pdf(c: Color) -> String {
     let s = c.sanitized();
     format!("{:.4} {:.4} {:.4}", s.r, s.g, s.b)
 }
@@ -1973,6 +1973,32 @@ fn append_pdf_strokes<'a>(
     }
 }
 
+/// Appearance of one stroke for a PDF annotation: the drawing commands in page pixel space plus
+/// the graphics states they use.
+pub(crate) struct StrokeAppearance {
+    pub(crate) body: String,
+    pub(crate) states: Vec<(bool, u8)>,
+    pub(crate) color: Color,
+    pub(crate) alpha: f32,
+}
+
+/// Builds the appearance of `stroke`, or `None` when it has no drawable outline.
+pub(crate) fn stroke_appearance(stroke: &Arc<InkStroke>) -> Option<StrokeAppearance> {
+    let (segs, color, alpha) = build_stroke_path(stroke);
+    if segs.is_empty() {
+        return None;
+    }
+    let mut body = String::with_capacity(512);
+    let mut states = Vec::new();
+    append_pdf_strokes(&mut body, std::iter::once(stroke), &mut states);
+    Some(StrokeAppearance {
+        body,
+        states,
+        color,
+        alpha,
+    })
+}
+
 /// Draws the page backdrop entry (if any) and then every element in paint order, in page pixel
 /// space (y down). Returns the graphics states the content refers to.
 pub(crate) fn append_pdf_page_body(
@@ -2130,13 +2156,42 @@ fn emit_composed_page(
 /// that PDF's own vector content; notes are drawn on top.
 pub fn export_notebook_pdf(doc: &Document) -> Vec<u8> {
     let all: Vec<usize> = (0..doc.page_count().max(1)).collect();
-    export_pdf_page_list(doc, &all)
+    export_pdf_page_list(doc, &all, PdfInkMode::Flatten).bytes
+}
+
+/// How ink strokes are written into an exported PDF.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PdfInkMode {
+    /// Strokes are drawn into the page content (the default, as in 1.1.0).
+    #[default]
+    Flatten,
+    /// On pages copied from a source PDF, every stroke is an own `/Ink` annotation. All other
+    /// pages and all other elements are flattened as before.
+    Annotations,
+}
+
+/// A finished PDF export plus what it could not do in the requested mode.
+#[derive(Debug)]
+pub struct PdfExport {
+    pub bytes: Vec<u8>,
+    /// 0-based document pages that have at least one stroke drawn into the page content although
+    /// [`PdfInkMode::Annotations`] was requested. Always empty in [`PdfInkMode::Flatten`].
+    pub flattened_pages: Vec<usize>,
 }
 
 /// Exports only the requested 0-based `page_indices` from `doc`, in the given order.
 /// Out-of-bounds or duplicate indices are ignored; empty selections fall back to all pages.
 /// Only the selected pages are read, and only the objects they use are copied from source PDFs.
 pub fn export_notebook_pdf_pages(doc: &Document, page_indices: &[usize]) -> Vec<u8> {
+    export_notebook_pdf_pages_with(doc, page_indices, PdfInkMode::Flatten).bytes
+}
+
+/// Like [`export_notebook_pdf_pages`], with a choice of how strokes are written.
+pub fn export_notebook_pdf_pages_with(
+    doc: &Document,
+    page_indices: &[usize],
+    mode: PdfInkMode,
+) -> PdfExport {
     let count = doc.page_count().max(1);
     let mut seen = std::collections::HashSet::new();
     let selected: Vec<usize> = page_indices
@@ -2145,9 +2200,10 @@ pub fn export_notebook_pdf_pages(doc: &Document, page_indices: &[usize]) -> Vec<
         .filter(|&idx| idx < count && seen.insert(idx))
         .collect();
     if selected.is_empty() {
-        return export_notebook_pdf(doc);
+        let all: Vec<usize> = (0..count).collect();
+        return export_pdf_page_list(doc, &all, mode);
     }
-    export_pdf_page_list(doc, &selected)
+    export_pdf_page_list(doc, &selected, mode)
 }
 
 fn open_sources(
@@ -2178,7 +2234,7 @@ fn open_sources(
         .collect()
 }
 
-fn export_pdf_page_list(doc: &Document, indices: &[usize]) -> Vec<u8> {
+fn export_pdf_page_list(doc: &Document, indices: &[usize], mode: PdfInkMode) -> PdfExport {
     let mut w = PdfWriter::new();
     let catalog_id = w.alloc();
     let pages_id = w.alloc();
@@ -2192,6 +2248,7 @@ fn export_pdf_page_list(doc: &Document, indices: &[usize]) -> Vec<u8> {
         entries: Vec::new(),
     };
     let mut exported = Vec::with_capacity(indices.len());
+    let mut flattened_pages = Vec::new();
     for (pos, (&doc_index, &page_id)) in indices.iter().zip(&page_ids).enumerate() {
         let Some(page) = doc.with_resolved_page(doc_index, Clone::clone) else {
             continue;
@@ -2200,7 +2257,7 @@ fn export_pdf_page_list(doc: &Document, indices: &[usize]) -> Vec<u8> {
             let src_pos = sources.iter().position(|s| s.pdf_index == b.pdf_index)?;
             Some((src_pos, b))
         });
-        let passed_through = source.is_some_and(|(src_pos, backdrop)| {
+        let outcome = source.and_then(|(src_pos, backdrop)| {
             crate::pdf_passthrough::try_emit_page(
                 &mut w,
                 &sources[src_pos],
@@ -2208,11 +2265,18 @@ fn export_pdf_page_list(doc: &Document, indices: &[usize]) -> Vec<u8> {
                 pages_id,
                 &page,
                 backdrop,
+                mode,
             )
-            .is_ok()
+            .ok()
         });
-        if !passed_through {
+        if outcome.is_none() {
             emit_composed_page(&mut w, doc, &page, page_id, pages_id, &mut papers);
+        }
+        if mode == PdfInkMode::Annotations {
+            let annotated = outcome.map_or(0, |o| o.annotated_strokes);
+            if page.strokes.len() > annotated {
+                flattened_pages.push(doc_index);
+            }
         }
         exported.push(ExportedPage {
             page_id,
@@ -2234,7 +2298,10 @@ fn export_pdf_page_list(doc: &Document, indices: &[usize]) -> Vec<u8> {
     w.emit_raw(pages_id, pages_obj.as_bytes());
     crate::pdf_metadata::emit_catalog(&mut w, catalog_id, pages_id, &exported, &sources);
     let info_id = crate::pdf_metadata::emit_info(&mut w, doc, &sources);
-    w.finish(catalog_id, Some(info_id))
+    PdfExport {
+        bytes: w.finish(catalog_id, Some(info_id)),
+        flattened_pages,
+    }
 }
 
 #[cfg(test)]

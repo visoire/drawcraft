@@ -1091,6 +1091,58 @@ mod export_scope_tests {
     }
 
     #[test]
+    fn pdf_mode_defaults_to_flatten_and_unknown_modes_are_refused() {
+        let mut s = five_page_session();
+        let plain = s
+            .execute("export.pdf", &json!({ "in_memory": true }))
+            .unwrap();
+        assert!(plain.get("flattenedPages").is_none());
+        let flat = s
+            .execute(
+                "export.pdf",
+                &json!({ "in_memory": true, "pdf_mode": "flatten" }),
+            )
+            .unwrap();
+        assert!(flat.get("flattenedPages").is_none());
+        assert_eq!(plain["bytes"], flat["bytes"]);
+        for bad in [json!("Annotations"), json!("ink"), json!(""), json!(3)] {
+            assert!(
+                s.execute("export.pdf", &json!({ "in_memory": true, "pdf_mode": bad }))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn annotation_export_reports_pages_whose_strokes_stay_flattened() {
+        let mut s = five_page_session();
+        let doc = std::sync::Arc::make_mut(&mut s.doc);
+        let id = doc.alloc_stroke_id();
+        let pts = vec![
+            drawcraft_doc::StrokeSample::from_xy_pressure(10.0, 10.0, 0.5),
+            drawcraft_doc::StrokeSample::from_xy_pressure(90.0, 40.0, 0.5),
+        ];
+        doc.strokes
+            .push(std::sync::Arc::new(drawcraft_doc::InkStroke::new(
+                id,
+                drawcraft_doc::PenSettings::fountain_pen(),
+                pts.clone(),
+                pts,
+            )));
+        doc.sync_active_to_pages();
+        let out = s
+            .execute(
+                "export.pdf",
+                &json!({ "in_memory": true, "pdf_mode": "annotations" }),
+            )
+            .unwrap();
+        // No page has a PDF background, so the one page with a stroke is flattened.
+        assert_eq!(out["flattenedPages"], json!([s.doc.current_page]));
+        assert_eq!(out["pageCount"], 5);
+    }
+
+    #[test]
     fn invalid_scopes_are_rejected() {
         let mut s = five_page_session();
         for params in [

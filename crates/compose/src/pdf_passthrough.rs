@@ -16,6 +16,7 @@ use hayro::hayro_syntax::object::{
 };
 use hayro::hayro_syntax::page::{Page, Resources, Rotation};
 
+use crate::export::PdfInkMode;
 use crate::pdf_writer::{
     ByteWriter, PdfWriter, write_pdf_f64, write_pdf_literal_string, write_pdf_name,
 };
@@ -67,6 +68,13 @@ impl SourcePdf {
     }
 }
 
+/// What a passed-through page contains besides the copied source content.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PageOutcome {
+    /// Strokes written as `/Ink` annotations instead of page content.
+    pub(crate) annotated_strokes: usize,
+}
+
 /// Why a page could not be passed through; the caller composes it instead.
 #[derive(Debug)]
 pub(crate) struct Unsupported;
@@ -80,14 +88,15 @@ pub(crate) fn try_emit_page(
     pages_id: usize,
     page: &NotebookPage,
     backdrop: PdfPageBackdrop,
-) -> Result<(), Unsupported> {
+    mode: PdfInkMode,
+) -> Result<PageOutcome, Unsupported> {
     let src_page = src
         .pdf
         .pages()
         .get(backdrop.page_index)
         .ok_or(Unsupported)?;
     let checkpoint = w.checkpoint();
-    let result = emit_page_inner(w, src, src_page, page_id, pages_id, page);
+    let result = emit_page_inner(w, src, src_page, page_id, pages_id, page, mode);
     if result.is_err() {
         w.rollback(checkpoint);
     }
@@ -108,8 +117,22 @@ fn emit_page_inner(
     page_id: usize,
     pages_id: usize,
     page: &NotebookPage,
-) -> Result<(), Unsupported> {
+    mode: PdfInkMode,
+) -> Result<PageOutcome, Unsupported> {
     let original = original_contents(&src.pdf, src_page)?;
+    let mut annotations = crate::pdf_annots::InkAnnotations::default();
+    let mut stripped: Option<NotebookPage> = None;
+    if mode == PdfInkMode::Annotations && !page.strokes.is_empty() {
+        let matrix = overlay_matrix(src_page, page).ok_or(Unsupported)?;
+        annotations = crate::pdf_annots::emit_ink_annotations(w, &page.strokes, matrix, page_id);
+        if !annotations.emitted.is_empty() {
+            let mut rest = page.clone();
+            rest.strokes
+                .retain(|s| !annotations.emitted.contains(&s.id));
+            stripped = Some(rest);
+        }
+    }
+    let page = stripped.as_ref().unwrap_or(page);
     let overlay = if page_has_notes(page) {
         let matrix = overlay_matrix(src_page, page).ok_or(Unsupported)?;
         Some(emit_overlay(
@@ -161,10 +184,12 @@ fn emit_page_inner(
     copier.write_resources(src_page, overlay.as_ref(), &mut dict)?;
     copier.write_contents(src_page, &original, overlay.as_ref(), &mut dict)?;
     copier.drain()?;
-    copier.write_links(src_page, &mut dict);
+    copier.write_links(src_page, &annotations.ids, &mut dict);
     dict.extend_from_slice(b" >>");
     w.emit_raw(page_id, &dict);
-    Ok(())
+    Ok(PageOutcome {
+        annotated_strokes: annotations.emitted.len(),
+    })
 }
 
 struct Overlay {
@@ -666,12 +691,10 @@ impl Copier<'_, '_> {
 
     /// Keeps link annotations whose target survives the export: web and mail links, and links
     /// to exported pages. Every other annotation (forms, media, scripts, comments) is dropped.
-    fn write_links(&mut self, src_page: &Page<'_>, out: &mut Vec<u8>) {
-        let Some(annots) = src_page.raw().get::<Array<'_>>(b"Annots") else {
-            return;
-        };
+    fn write_links(&mut self, src_page: &Page<'_>, extra: &[usize], out: &mut Vec<u8>) {
         let mut kept = Vec::new();
-        for item in annots.raw_iter() {
+        let source = src_page.raw().get::<Array<'_>>(b"Annots");
+        for item in source.iter().flat_map(Array::raw_iter) {
             let (dict, src_id) = match item {
                 MaybeRef::Ref(r) => {
                     let id: ObjectIdentifier = r.into();
@@ -704,6 +727,7 @@ impl Copier<'_, '_> {
                 self.w.rollback(checkpoint);
             }
         }
+        kept.extend(extra.iter().map(|id| format!("{id} 0 R").into_bytes()));
         if !kept.is_empty() {
             out.extend_from_slice(b" /Annots [");
             out.extend_from_slice(&kept.join(&b' '));
