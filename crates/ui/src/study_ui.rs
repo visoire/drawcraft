@@ -465,6 +465,7 @@ pub(crate) fn draw_pdf_filter_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t:
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.spacing_mut().slider_width = (ui.available_width() - 190.0).clamp(120.0, 360.0);
             ui.label(RichText::new("PDF page colors").strong().color(t.text));
             ui.label(
                 RichText::new(

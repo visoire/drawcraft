@@ -8,8 +8,8 @@ use drawcraft_color::Color;
 use drawcraft_compose::svg;
 use drawcraft_compose::{
     PdfDocumentSummary, PdfError, PdfInkMode, PdfPageRenderer, RenderedPdfPage,
-    export_notebook_pdf, export_notebook_pdf_pages, export_notebook_pdf_pages_with, inspect_pdf,
-    render_document, render_document_svg, render_pdf_page_rgba, with_pdf_renderer,
+    export_notebook_pdf_pages_full, inspect_pdf, render_document, render_document_svg,
+    render_pdf_page_rgba, with_pdf_renderer,
 };
 use drawcraft_doc::{
     BUILTIN_PALETTE_CLASSIC_ID, BufferAveraging, BufferPreprocessor, ColorPalettePreset,
@@ -246,7 +246,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "export.pdf",
         label: "Export Notebook (PDF)",
-        description: "Export notebook pages, including text and shapes, to a multi-page PDF; pdf_mode annotations writes strokes as editable PDF ink annotations",
+        description: "Export notebook pages, including text and shapes, to a multi-page PDF; pdf_mode annotations writes strokes as editable PDF ink annotations; text read with ocr.recognizePage is added as invisible text unless recognized_text is false",
     },
     CommandSpec {
         id: "stroke.draw",
@@ -1315,6 +1315,9 @@ struct SaveOrExportParams {
     /// PDF only: `flatten` (default) draws strokes into the page; `annotations` writes them as
     /// separate `/Ink` annotations on pages copied from a source PDF.
     pdf_mode: Option<String>,
+    /// PDF only: write text recognized on scanned pages and pictures as invisible text so the
+    /// PDF can be searched elsewhere (default `true`; nothing is written when no page was read).
+    recognized_text: Option<bool>,
 }
 
 /// Target placement when importing a PDF file.
@@ -5248,18 +5251,18 @@ impl Session {
         pages: Option<&[usize]>,
         annotations: bool,
     ) -> Result<(Vec<u8>, Vec<usize>), EngineError> {
-        if !annotations {
-            return self
-                .export_pdf_bytes_for_pages(pages)
-                .map(|bytes| (bytes, Vec::new()));
-        }
         let ordered = match pages {
             Some(indices) => {
                 validate_page_selection_ordered("export.pdf", indices, self.doc.page_count())?
             }
             None => (0..self.doc.page_count()).collect(),
         };
-        let export = export_notebook_pdf_pages_with(&self.doc, &ordered, PdfInkMode::Annotations);
+        let mode = if annotations {
+            PdfInkMode::Annotations
+        } else {
+            PdfInkMode::Flatten
+        };
+        let export = self.build_pdf_export(&ordered, mode, true);
         self.last_export_status = Some(format!(
             "Prepared {}-page PDF ({} bytes).",
             ordered.len(),
@@ -5268,21 +5271,43 @@ impl Session {
         Ok((export.bytes, export.flattened_pages))
     }
 
+    /// Builds a PDF of the 0-based `ordered` pages. With `recognized_text`, text read from
+    /// scanned pages and pictures (see `ocr.recognizePage`) is written as invisible text.
+    pub(crate) fn build_pdf_export(
+        &self,
+        ordered: &[usize],
+        mode: PdfInkMode,
+        recognized_text: bool,
+    ) -> drawcraft_compose::PdfExport {
+        let runs = if recognized_text {
+            self.recognized_text_runs(ordered)
+        } else {
+            std::collections::HashMap::new()
+        };
+        export_notebook_pdf_pages_full(&self.doc, ordered, mode, &|page| {
+            runs.get(&page).cloned().unwrap_or_default()
+        })
+    }
+
     /// Exports either all pages (`None`) or the selected 0-based `pages` as PDF bytes.
     pub fn export_pdf_bytes_for_pages(
         &mut self,
         pages: Option<&[usize]>,
     ) -> Result<Vec<u8>, EngineError> {
-        let (pdf, page_count) = if let Some(indices) = pages {
-            let ordered =
-                validate_page_selection_ordered("export.pdf", indices, self.doc.page_count())?;
-            (
-                export_notebook_pdf_pages(&self.doc, &ordered),
-                ordered.len(),
-            )
-        } else {
-            (export_notebook_pdf(&self.doc), self.doc.page_count())
+        let ordered = match pages {
+            Some(indices) => {
+                validate_page_selection_ordered("export.pdf", indices, self.doc.page_count())?
+            }
+            None => (0..self.doc.page_count().max(1)).collect(),
         };
+        let page_count = if pages.is_some() {
+            ordered.len()
+        } else {
+            self.doc.page_count()
+        };
+        let pdf = self
+            .build_pdf_export(&ordered, PdfInkMode::Flatten, true)
+            .bytes;
         self.last_export_status = Some(format!(
             "Prepared {page_count}-page PDF ({} bytes).",
             pdf.len()
@@ -5744,13 +5769,14 @@ fn parse_pdf_mode(id: &str, raw: Option<&str>) -> Result<PdfInkMode, EngineError
 fn cmd_export_pdf(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: SaveOrExportParams = parse_optional_params(id, params)?;
     let mode = parse_pdf_mode(id, p.pdf_mode.as_deref())?;
+    let text = p.recognized_text.unwrap_or(true);
     let pages = export_page_selection(session, id, &p, true)?;
     if p.split == Some(true) {
         return export_split(session, id, &p, &pages, "PDF", |s, page| {
-            Ok(export_notebook_pdf_pages_with(&s.doc, &[page], mode).bytes)
+            Ok(s.build_pdf_export(&[page], mode, text).bytes)
         });
     }
-    let export = export_notebook_pdf_pages_with(&session.doc, &pages, mode);
+    let export = session.build_pdf_export(&pages, mode, text);
     let pdf = export.bytes;
     let page_count = pages.len();
     // Only an annotation export can leave strokes flattened, so only it reports them.

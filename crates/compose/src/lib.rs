@@ -21,8 +21,8 @@ pub mod svg;
 pub mod window;
 
 pub use export::{
-    PdfExport, PdfInkMode, export_notebook_pdf, export_notebook_pdf_pages,
-    export_notebook_pdf_pages_with, render_document_svg,
+    HiddenTextRun, PdfExport, PdfInkMode, export_notebook_pdf, export_notebook_pdf_pages,
+    export_notebook_pdf_pages_full, export_notebook_pdf_pages_with, render_document_svg,
 };
 pub use pdf::{
     PdfDocumentSummary, PdfError, PdfPageMetrics, PdfPageRenderer, RenderedPdfPage, inspect_pdf,

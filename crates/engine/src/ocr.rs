@@ -182,6 +182,54 @@ impl Session {
     }
 }
 
+impl Session {
+    /// Text recognized on the given 0-based pages, as invisible-text runs in page pixels. Pages
+    /// and pictures that were not read, and rotated ones, give nothing.
+    pub(crate) fn recognized_text_runs(
+        &self,
+        pages: &[usize],
+    ) -> std::collections::HashMap<usize, Vec<drawcraft_compose::HiddenTextRun>> {
+        let mut out = std::collections::HashMap::new();
+        if self.ocr.is_empty() {
+            return out;
+        }
+        let resolved = self.doc.resolved_pages();
+        for &index in pages {
+            let Some(page) = resolved.get(index) else {
+                continue;
+            };
+            let mut runs = Vec::new();
+            for source in sources_of(page) {
+                let Some(text) = cached_text(self, page, source) else {
+                    continue;
+                };
+                for line in &text.lines {
+                    let pieces: Vec<(&str, [f32; 4])> = if line.words.is_empty() {
+                        vec![(line.text.as_str(), line.rect)]
+                    } else {
+                        line.words
+                            .iter()
+                            .map(|w| (w.text.as_str(), w.rect))
+                            .collect()
+                    };
+                    for (piece, rect) in pieces {
+                        if let Some(rect) = to_page_rect(page, source, &text, rect) {
+                            runs.push(drawcraft_compose::HiddenTextRun {
+                                text: piece.to_string(),
+                                rect,
+                            });
+                        }
+                    }
+                }
+            }
+            if !runs.is_empty() {
+                out.insert(index, runs);
+            }
+        }
+        out
+    }
+}
+
 /// Key of `source` on `page`, when that thing exists.
 fn key_for(session: &Session, page: &NotebookPage, source: OcrSource) -> Option<OcrKey> {
     match source {
@@ -667,6 +715,57 @@ mod tests {
         );
     }
 
+    fn exported_page_text(bytes: Vec<u8>) -> Vec<(String, [f32; 4])> {
+        drawcraft_compose::pdf_text::extract_pdf_page_text(Arc::new(bytes), 0)
+            .unwrap()
+            .runs
+            .into_iter()
+            .map(|r| (r.text, r.rect))
+            .collect()
+    }
+
+    #[test]
+    fn recognized_text_goes_into_the_exported_pdf_as_invisible_text_unless_switched_off() {
+        let mut s = session_with_picture();
+        let before = s.export_pdf_bytes().unwrap();
+        assert!(exported_page_text(before.clone()).is_empty());
+
+        read_picture(&mut s);
+        let after = s.export_pdf_bytes().unwrap();
+        assert!(after.len() > before.len());
+        let runs = exported_page_text(after.clone());
+        let all: String = runs
+            .iter()
+            .map(|(t, _)| t.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(all.contains("Zelle"), "{all}");
+        // The line starts at page pixel x 100 and a page pixel is half a point; a reader joins
+        // the words of a line into one run.
+        let line = runs
+            .iter()
+            .find(|(t, _)| t.contains("Zelle"))
+            .expect("line");
+        assert!((line.1[0] - 50.0).abs() < 3.0, "{:?}", line.1);
+        assert!(line.1[2] > 100.0, "{:?}", line.1);
+
+        // The command writes the same bytes, and the switch turns the text off.
+        let on = s
+            .execute("export.pdf", &json!({"in_memory": true}))
+            .unwrap();
+        assert_eq!(on["bytes"], after.len());
+        let off = s
+            .execute(
+                "export.pdf",
+                &json!({"in_memory": true, "recognized_text": false}),
+            )
+            .unwrap();
+        assert_eq!(off["bytes"], before.len());
+
+        // Annotation mode and a page selection keep the text too.
+        let (annotated, _) = s.export_pdf_bytes_with_mode(Some(&[0]), true).unwrap();
+        assert!(!exported_page_text(annotated).is_empty());
+    }
     #[test]
     fn search_never_starts_a_recognition() {
         let mut s = session_with_picture();

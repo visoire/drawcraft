@@ -260,6 +260,7 @@ pub(crate) fn show(app: &mut DrawCraftApp, ctx: &egui::Context, avail: egui::Rec
     }
 
     let btn = crate::icons::min_target(ctx, 32.0);
+    let pill_h = crate::icons::min_target(ctx, 30.0);
     let width = 360.0_f32.min((avail.width() - 28.0).max(200.0));
     let mut close = false;
     let mut step: Option<isize> = None;
@@ -268,7 +269,13 @@ pub(crate) fn show(app: &mut DrawCraftApp, ctx: &egui::Context, avail: egui::Rec
 
     egui::Area::new(egui::Id::unique("drawcraft_search_bar"))
         .order(egui::Order::Foreground)
-        .fixed_pos(pos2(avail.right() - width - 14.0, avail.top() + 14.0))
+        // Bottom right, above the page pill: the top of the canvas belongs to the text style bar
+        // and the other popovers, and the bar grows upwards when a status line appears.
+        .pivot(egui::Align2::RIGHT_BOTTOM)
+        .fixed_pos(pos2(
+            avail.right() - 14.0,
+            avail.bottom() - 14.0 - pill_h - 16.0,
+        ))
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(t.panel_bg)

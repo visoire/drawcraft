@@ -2046,6 +2046,7 @@ fn build_pdf_page_stream(
     page: &NotebookPage,
     paper_xobj_name: &str,
     images: &[PdfImageEntry],
+    hidden: &[HiddenTextRun],
 ) -> (Vec<u8>, Vec<(bool, u8)>) {
     let h = page.height.clamp(64, 8192);
     let pt_h = f64::from(h) * 0.5;
@@ -2055,6 +2056,7 @@ fn build_pdf_page_stream(
     }
     let _ = writeln!(out, "q 0.5 0 0 -0.5 0 {pt_h:.3} cm");
     let states = append_pdf_page_body(&mut out, page, images);
+    append_hidden_text(&mut out, hidden);
     out.push_str("Q\n");
     (out.into_bytes(), states)
 }
@@ -2134,12 +2136,13 @@ fn emit_composed_page(
     page_id: usize,
     pages_id: usize,
     papers: &mut PaperCache,
+    hidden: &[HiddenTextRun],
 ) {
     let (paper_name, paper_id) = papers.get_or_emit(w, page);
     let mut images: Vec<PdfImageEntry> = render_page_backdrop(doc, page).into_iter().collect();
     images.extend(prepare_pdf_page_images(page, &mut 0));
     assign_image_ids(w, &mut images);
-    let (stream, states) = build_pdf_page_stream(page, &paper_name, &images);
+    let (stream, states) = build_pdf_page_stream(page, &paper_name, &images, hidden);
     let resources = format_pdf_resources(&states, Some((&paper_name, paper_id)), &images);
     let content_id = w.alloc();
     w.emit_stream(content_id, "", &stream);
@@ -2156,7 +2159,72 @@ fn emit_composed_page(
 /// that PDF's own vector content; notes are drawn on top.
 pub fn export_notebook_pdf(doc: &Document) -> Vec<u8> {
     let all: Vec<usize> = (0..doc.page_count().max(1)).collect();
-    export_pdf_page_list(doc, &all, PdfInkMode::Flatten).bytes
+    export_pdf_page_list(doc, &all, PdfInkMode::Flatten, &|_| Vec::new()).bytes
+}
+
+/// One piece of recognized text to write as invisible text on an exported page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HiddenTextRun {
+    /// The text; characters that WinAnsi cannot hold become `?`.
+    pub text: String,
+    /// `[x, y, width, height]` of the text in page pixels (y grows downwards).
+    pub rect: [f32; 4],
+}
+
+/// Advance width of `ch` in Helvetica, in 1/1000 em. Letters outside ASCII use the average.
+fn helvetica_advance(ch: char) -> f32 {
+    const ASCII: [u16; 95] = [
+        278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556,
+        556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722,
+        722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722,
+        667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556,
+        556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500,
+        500, 334, 260, 334, 584,
+    ];
+    match ch {
+        '\u{20}'..='\u{7E}' => f32::from(ASCII[(ch as usize) - 0x20]),
+        _ => 556.0,
+    }
+}
+
+/// Writes `runs` as invisible text (render mode 3) in page pixel space. Each run is squeezed or
+/// stretched horizontally to its box, so a selection in a PDF reader matches the scan.
+pub(crate) fn append_hidden_text(out: &mut String, runs: &[HiddenTextRun]) {
+    let mut open = false;
+    for run in runs {
+        let [x, y, w, h] = run.rect;
+        if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite())
+            || w < 1.0
+            || h < 1.0
+            || run.text.trim().is_empty()
+        {
+            continue;
+        }
+        let size = (h * 0.85).clamp(2.0, 400.0);
+        let natural: f32 = run
+            .text
+            .chars()
+            .map(|c| helvetica_advance(c) * size / 1000.0)
+            .sum();
+        if natural <= 0.0 {
+            continue;
+        }
+        let scale = (w / natural * 100.0).clamp(10.0, 1000.0);
+        if !open {
+            out.push_str("q\nBT\n3 Tr\n");
+            open = true;
+        }
+        let _ = write!(out, "/F1 {size:.2} Tf {scale:.1} Tz 1 0 0 -1 ");
+        fmt_coord(out, f64::from(x));
+        out.push(' ');
+        fmt_coord(out, f64::from(y + h * 0.8));
+        out.push_str(" Tm (");
+        append_pdf_literal_text(out, &run.text);
+        out.push_str(") Tj\n");
+    }
+    if open {
+        out.push_str("ET\nQ\n");
+    }
 }
 
 /// How ink strokes are written into an exported PDF.
@@ -2192,6 +2260,18 @@ pub fn export_notebook_pdf_pages_with(
     page_indices: &[usize],
     mode: PdfInkMode,
 ) -> PdfExport {
+    export_notebook_pdf_pages_full(doc, page_indices, mode, &|_| Vec::new())
+}
+
+/// Like [`export_notebook_pdf_pages_with`], and also writes the text `hidden_text` returns for a
+/// 0-based document page as invisible text over that page, so the PDF can be searched and
+/// selected in other apps. The text is not drawn.
+pub fn export_notebook_pdf_pages_full(
+    doc: &Document,
+    page_indices: &[usize],
+    mode: PdfInkMode,
+    hidden_text: &dyn Fn(usize) -> Vec<HiddenTextRun>,
+) -> PdfExport {
     let count = doc.page_count().max(1);
     let mut seen = std::collections::HashSet::new();
     let selected: Vec<usize> = page_indices
@@ -2201,9 +2281,9 @@ pub fn export_notebook_pdf_pages_with(
         .collect();
     if selected.is_empty() {
         let all: Vec<usize> = (0..count).collect();
-        return export_pdf_page_list(doc, &all, mode);
+        return export_pdf_page_list(doc, &all, mode, hidden_text);
     }
-    export_pdf_page_list(doc, &selected, mode)
+    export_pdf_page_list(doc, &selected, mode, hidden_text)
 }
 
 fn open_sources(
@@ -2234,7 +2314,12 @@ fn open_sources(
         .collect()
 }
 
-fn export_pdf_page_list(doc: &Document, indices: &[usize], mode: PdfInkMode) -> PdfExport {
+fn export_pdf_page_list(
+    doc: &Document,
+    indices: &[usize],
+    mode: PdfInkMode,
+    hidden_text: &dyn Fn(usize) -> Vec<HiddenTextRun>,
+) -> PdfExport {
     let mut w = PdfWriter::new();
     let catalog_id = w.alloc();
     let pages_id = w.alloc();
@@ -2253,6 +2338,7 @@ fn export_pdf_page_list(doc: &Document, indices: &[usize], mode: PdfInkMode) -> 
         let Some(page) = doc.with_resolved_page(doc_index, Clone::clone) else {
             continue;
         };
+        let hidden = hidden_text(doc_index);
         let source = backdrops[pos].and_then(|b| {
             let src_pos = sources.iter().position(|s| s.pdf_index == b.pdf_index)?;
             Some((src_pos, b))
@@ -2265,12 +2351,15 @@ fn export_pdf_page_list(doc: &Document, indices: &[usize], mode: PdfInkMode) -> 
                 pages_id,
                 &page,
                 backdrop,
-                mode,
+                crate::pdf_passthrough::PageOptions {
+                    mode,
+                    hidden: &hidden,
+                },
             )
             .ok()
         });
         if outcome.is_none() {
-            emit_composed_page(&mut w, doc, &page, page_id, pages_id, &mut papers);
+            emit_composed_page(&mut w, doc, &page, page_id, pages_id, &mut papers, &hidden);
         }
         if mode == PdfInkMode::Annotations {
             let annotated = outcome.map_or(0, |o| o.annotated_strokes);
@@ -2526,7 +2615,7 @@ mod tests {
         let pages = doc.resolved_pages();
         let mut next_id = 6;
         let entries = prepare_pdf_page_images(&pages[0], &mut next_id);
-        let (raw_stream, _) = build_pdf_page_stream(&pages[0], "P0", &entries);
+        let (raw_stream, _) = build_pdf_page_stream(&pages[0], "P0", &entries, &[]);
         let stream_text = String::from_utf8_lossy(&raw_stream);
         assert!(stream_text.contains("/Im0 Do Q"));
     }
@@ -2581,6 +2670,125 @@ mod tests {
         assert!(text.contains("/Count 2"));
     }
 
+    fn one_page_green_pdf() -> Vec<u8> {
+        let objects = [
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".as_slice(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".as_slice(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << >> >>\nendobj\n".as_slice(),
+            b"4 0 obj\n<< /Length 28 >>\nstream\n0 1 0 rg 0 0 100 100 re f\nendstream\nendobj\n".as_slice(),
+        ];
+        let mut raw_pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0usize];
+        for obj in objects {
+            offsets.push(raw_pdf.len());
+            raw_pdf.extend_from_slice(obj);
+        }
+        let xref = raw_pdf.len();
+        raw_pdf.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+        for off in &offsets[1..] {
+            raw_pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        raw_pdf.extend_from_slice(
+            format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        raw_pdf
+    }
+
+    fn page_text(bytes: &[u8], page: usize) -> crate::pdf_text::PdfPageText {
+        crate::pdf_text::extract_pdf_page_text(Arc::new(bytes.to_vec()), page).unwrap()
+    }
+
+    fn run_at(text: &str, rect: [f32; 4]) -> HiddenTextRun {
+        HiddenTextRun {
+            text: text.to_string(),
+            rect,
+        }
+    }
+
+    #[test]
+    fn recognized_text_is_written_invisibly_and_reads_back_at_its_place() {
+        let doc = Document::new(800, 1000);
+        let runs = vec![
+            run_at("Hello world", [100.0, 200.0, 300.0, 40.0]),
+            run_at("   ", [100.0, 300.0, 50.0, 20.0]),
+            run_at("nan box", [f32::NAN, 1.0, 50.0, 20.0]),
+            run_at("flat box", [10.0, 10.0, 0.0, 20.0]),
+        ];
+        let with = export_notebook_pdf_pages_full(&doc, &[0], PdfInkMode::Flatten, &|i| {
+            if i == 0 { runs.clone() } else { Vec::new() }
+        });
+        let read = page_text(&with.bytes, 0);
+        let joined: Vec<&str> = read.runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(joined, ["Hello world"], "only the usable run is written");
+        let rect = read.runs[0].rect;
+        // Page pixels are half a PDF point.
+        assert!((rect[0] - 50.0).abs() < 2.0, "x {rect:?}");
+        assert!((rect[2] - 150.0).abs() < 8.0, "width {rect:?}");
+
+        // Without text the export is the one this version always produced.
+        let plain = export_notebook_pdf_pages_with(&doc, &[0], PdfInkMode::Flatten);
+        assert_eq!(plain.bytes, export_notebook_pdf(&doc));
+        assert!(page_text(&plain.bytes, 0).runs.is_empty());
+        let none = export_notebook_pdf_pages_full(&doc, &[0], PdfInkMode::Flatten, &|_| Vec::new());
+        assert_eq!(none.bytes, plain.bytes);
+
+        // The text is invisible: render mode 3 is set, and the page content is the usual one.
+        let mut raw = String::new();
+        append_hidden_text(&mut raw, &runs);
+        assert!(raw.contains("3 Tr") && raw.contains("Tz"), "{raw}");
+        assert_eq!(raw.matches("Tj").count(), 1);
+    }
+
+    #[test]
+    fn recognized_text_with_awkward_characters_still_makes_a_readable_pdf() {
+        let doc = Document::new(800, 1000);
+        let runs = vec![run_at(
+            "a(b)\\c \u{e9}\u{fc} \u{65e5}\u{672c} end",
+            [20.0, 20.0, 400.0, 30.0],
+        )];
+        let out =
+            export_notebook_pdf_pages_full(&doc, &[0], PdfInkMode::Flatten, &|_| runs.clone());
+        let read = page_text(&out.bytes, 0);
+        let text = read
+            .runs
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect::<String>();
+        assert!(text.starts_with("a(b)\\c "), "{text}");
+        assert!(text.ends_with(" end"), "{text}");
+    }
+
+    #[test]
+    fn recognized_text_is_added_to_pages_copied_from_a_pdf_too() {
+        let mut doc = Document::new(200, 200);
+        doc.pdf_documents.push(drawcraft_doc::EmbeddedPdf {
+            name: "green.pdf".to_string(),
+            bytes: Arc::new(one_page_green_pdf()),
+        });
+        doc.pdf_backdrop = Some(drawcraft_doc::PdfPageBackdrop {
+            pdf_index: 0,
+            page_index: 0,
+        });
+        doc.sync_active_to_pages();
+        let runs = vec![run_at("scanned words", [20.0, 40.0, 120.0, 20.0])];
+        let out =
+            export_notebook_pdf_pages_full(&doc, &[0], PdfInkMode::Flatten, &|_| runs.clone());
+        let raw = String::from_utf8_lossy(&out.bytes);
+        assert!(
+            raw.contains("0 1 0 rg 0 0 100 100 re f"),
+            "the source page is still copied as vectors"
+        );
+        assert!(!raw.contains("/Subtype /Image"));
+        let read = page_text(&out.bytes, 0);
+        assert_eq!(read.runs.len(), 1, "{:?}", read.runs);
+        assert_eq!(read.runs[0].text, "scanned words");
+        // 200 px page on a 100 pt source page: pixels are half a point again.
+        let rect = read.runs[0].rect;
+        assert!(
+            (rect[0] - 10.0).abs() < 2.0 && (rect[2] - 60.0).abs() < 5.0,
+            "{rect:?}"
+        );
+    }
     #[test]
     fn svg_export_wraps_text_according_to_user_max_width() {
         let mut doc = Document::new(800, 1000);

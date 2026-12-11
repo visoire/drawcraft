@@ -75,6 +75,14 @@ pub(crate) struct PageOutcome {
     pub(crate) annotated_strokes: usize,
 }
 
+/// How one passed-through page is written.
+#[derive(Clone, Copy)]
+pub(crate) struct PageOptions<'a> {
+    pub(crate) mode: PdfInkMode,
+    /// Recognized text to add as invisible text over the page.
+    pub(crate) hidden: &'a [crate::export::HiddenTextRun],
+}
+
 /// Why a page could not be passed through; the caller composes it instead.
 #[derive(Debug)]
 pub(crate) struct Unsupported;
@@ -88,7 +96,7 @@ pub(crate) fn try_emit_page(
     pages_id: usize,
     page: &NotebookPage,
     backdrop: PdfPageBackdrop,
-    mode: PdfInkMode,
+    options: PageOptions<'_>,
 ) -> Result<PageOutcome, Unsupported> {
     let src_page = src
         .pdf
@@ -96,7 +104,7 @@ pub(crate) fn try_emit_page(
         .get(backdrop.page_index)
         .ok_or(Unsupported)?;
     let checkpoint = w.checkpoint();
-    let result = emit_page_inner(w, src, src_page, page_id, pages_id, page, mode);
+    let result = emit_page_inner(w, src, src_page, page_id, pages_id, page, options);
     if result.is_err() {
         w.rollback(checkpoint);
     }
@@ -117,8 +125,9 @@ fn emit_page_inner(
     page_id: usize,
     pages_id: usize,
     page: &NotebookPage,
-    mode: PdfInkMode,
+    options: PageOptions<'_>,
 ) -> Result<PageOutcome, Unsupported> {
+    let PageOptions { mode, hidden } = options;
     let original = original_contents(&src.pdf, src_page)?;
     let mut annotations = crate::pdf_annots::InkAnnotations::default();
     let mut stripped: Option<NotebookPage> = None;
@@ -133,7 +142,7 @@ fn emit_page_inner(
         }
     }
     let page = stripped.as_ref().unwrap_or(page);
-    let overlay = if page_has_notes(page) {
+    let overlay = if page_has_notes(page) || !hidden.is_empty() {
         let matrix = overlay_matrix(src_page, page).ok_or(Unsupported)?;
         Some(emit_overlay(
             w,
@@ -141,6 +150,7 @@ fn emit_page_inner(
             page,
             matrix,
             !original.is_empty(),
+            hidden,
         ))
     } else {
         None
@@ -206,12 +216,14 @@ fn emit_overlay(
     page: &NotebookPage,
     matrix: [f64; 6],
     wraps_original: bool,
+    hidden: &[crate::export::HiddenTextRun],
 ) -> Overlay {
     let name = free_xobject_name(src_page);
     let mut images = crate::export::prepare_pdf_page_images(page, &mut 0);
     crate::export::assign_image_ids(w, &mut images);
     let mut body = String::with_capacity(2048);
     let states = crate::export::append_pdf_page_body(&mut body, page, &images);
+    crate::export::append_hidden_text(&mut body, hidden);
     let resources = crate::export::format_pdf_resources(&states, None, &images);
     let xobject_id = w.alloc();
     let width = page.width.clamp(64, 8192);
