@@ -33,6 +33,7 @@ pub use store::{
     account_library_dir, default_device_name, inspect_local_accounts_in_library, load_global_state,
     load_manifest, profile_library_dir, sanitize_account_dir_segment, sanitize_client_id,
     sanitize_profile_nickname, save_global_state, save_manifest, write_bytes_atomic,
+    write_private_bytes_atomic,
 };
 pub use types::{
     ACCOUNTS_DIR, ActiveAccountSession, ActiveWorkspace, ConflictResolutionCopy, EntitySyncStatus,
@@ -331,6 +332,32 @@ mod tests {
                 .expect("offline edit conflict preview");
         assert!(preview.offline_edits_detected);
         assert_eq!(preview.local_dirty_titles, vec!["Physics".to_string()]);
+    }
+
+    #[test]
+    fn session_file_with_tokens_is_private_and_round_trips() {
+        let dir = temp_dir("private_session");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let mut state = GlobalSyncState::with_defaults("Desk".to_string());
+        state.client_id = "client-1".to_string();
+        save_global_state(&dir.0, &state).unwrap();
+        // Overwriting keeps the file private and leaves no temp files.
+        save_global_state(&dir.0, &state).unwrap();
+        assert_eq!(load_global_state(&dir.0).client_id, "client-1");
+        let path = dir.0.join(crate::GLOBAL_SYNC_FILE);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "session file must be owner-only");
+        }
+        assert!(path.is_file());
+        let names: Vec<String> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        assert_eq!(names, [crate::GLOBAL_SYNC_FILE]);
     }
 
     #[test]

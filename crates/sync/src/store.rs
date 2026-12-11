@@ -89,6 +89,30 @@ fn write_and_sync_file(file: &mut fs::File, bytes: &[u8]) -> std::io::Result<()>
 }
 
 pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), SyncError> {
+    write_atomic_inner(path, bytes, false)
+}
+
+/// Like [`write_bytes_atomic`], for files holding sign-in tokens: on Unix the file is created
+/// readable and writable by the owner only (0600), and the rename keeps those rights.
+pub fn write_private_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), SyncError> {
+    write_atomic_inner(path, bytes, true)
+}
+
+/// Creates a new file; `private` restricts it to the owner on Unix (elsewhere it has no effect).
+fn create_new_file(path: &Path, private: bool) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    options.open(path)
+}
+
+fn write_atomic_inner(path: &Path, bytes: &[u8], private: bool) -> Result<(), SyncError> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -98,7 +122,7 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), SyncError> {
     let tmp = unique_temp_path(path);
     // The handle lives only inside this block so it is closed before any remove or rename.
     let written = {
-        let mut file = fs::File::create(&tmp)
+        let mut file = create_new_file(&tmp, private)
             .map_err(|e| SyncError::Io(format!("failed to create `{}`: {e}", tmp.display())))?;
         write_and_sync_file(&mut file, bytes)
     };
@@ -170,7 +194,7 @@ pub fn load_global_state(root_dir: &Path) -> GlobalSyncState {
 pub fn save_global_state(root_dir: &Path, state: &GlobalSyncState) -> Result<(), SyncError> {
     let bytes = serde_json::to_vec_pretty(state)
         .map_err(|e| SyncError::Io(format!("failed to serialize global sync state: {e}")))?;
-    write_bytes_atomic(&root_dir.join(GLOBAL_SYNC_FILE), &bytes)
+    write_private_bytes_atomic(&root_dir.join(GLOBAL_SYNC_FILE), &bytes)
 }
 
 pub fn load_manifest(library_dir: &Path) -> SyncManifest {

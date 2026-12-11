@@ -47,6 +47,8 @@ Planned as 1.1.0: self-hosted sync, three-way merge and live sync, plus groups, 
 ### Security
 - Server: Argon2id password hashing, refresh-token rotation with reuse detection, rate limits per IP and per account, security headers, request timeouts, CORS `*` only on a loopback bind (otherwise an allowlist), and local account discovery off by default.
 - SVG markup is refused when it contains scripts, event handlers, `foreignObject`, animation, external references, a DTD, more than 64 nesting levels or 200,000 nodes, or exceeds 16 MiB (also after SVGZ inflation). The check runs again before every render, so synced or imported markup is never parsed unchecked.
+- On Linux and macOS the file holding the sign-in tokens (`active_session.json`) is now created readable by its owner only (0600).
+- Sticker packs are read with size limits (16 MiB file, 20 MiB unpacked) and rejected when anything follows the content.
 ## [1.0.0] - 2026-11-24
 
 First stable release. Renamed from its working title; the primary file format is now `.dcraft` / `.dcraftpkg` (`DCFT` / `DCPK`), and `.scraft`, `.pcraft` and `.ncraft` files still open.

@@ -19,11 +19,28 @@ use crate::{EngineError, Session};
 /// Largest sticker pack read by `element.importPack`.
 const MAX_IMPORT_PACK_BYTES: usize = drawcraft_format::sticker_pack::MAX_STICKER_PACK_BYTES;
 
+/// Whether `path` is `folder` or below it, comparing whole segments without regard to case
+/// (the same folding `normalize_sticker_folders_and_elements` uses).
 fn is_in_folder(path: Option<&str>, folder: &str) -> bool {
     path.is_some_and(|p| {
-        let (p, f) = (p.to_lowercase(), folder.to_lowercase());
-        p == f || p.starts_with(&format!("{f}/"))
+        let mut segs = p.split('/');
+        folder.split('/').all(|f| {
+            segs.next()
+                .is_some_and(|s| s.to_lowercase() == f.to_lowercase())
+        })
     })
+}
+
+fn same_folder(a: &str, b: &str) -> bool {
+    a.split('/').count() == b.split('/').count() && is_in_folder(Some(a), b)
+}
+
+fn has_folder(session: &Session, path: &str) -> bool {
+    session
+        .prefs
+        .sticker_folders
+        .iter()
+        .any(|f| same_folder(f, path))
 }
 
 fn parent_folder(path: &str) -> Option<String> {
@@ -74,13 +91,7 @@ pub(crate) fn cmd_folder_create(
     let before = session.prefs.sticker_folders.len();
     session.prefs.sticker_folders.push(path.clone());
     let out = commit(session);
-    if session.prefs.sticker_folders.len() == before
-        && !session
-            .prefs
-            .sticker_folders
-            .iter()
-            .any(|f| f.eq_ignore_ascii_case(&path))
-    {
+    if session.prefs.sticker_folders.len() == before && !has_folder(session, &path) {
         return Err(invalid(id, "sticker folder limit reached"));
     }
     Ok(out)
@@ -101,21 +112,21 @@ pub(crate) fn cmd_folder_rename(
     let p: FolderRenameParams = parse_params(id, params)?;
     let from = folder_param(id, &p.from)?;
     let to = folder_param(id, &p.to)?;
-    if !session
-        .prefs
-        .sticker_folders
-        .iter()
-        .any(|f| f.eq_ignore_ascii_case(&from))
-    {
+    if !has_folder(session, &from) {
         return Err(invalid(id, format!("unknown sticker folder `{from}`")));
     }
-    if is_in_folder(Some(&to), &from) && !to.eq_ignore_ascii_case(&from) {
+    if is_in_folder(Some(&to), &from) && !same_folder(&to, &from) {
         return Err(invalid(id, "a folder cannot move into itself"));
     }
+    let depth = from.split('/').count();
     let rename = |path: &str| -> String {
-        // `path` is `from` or below it; keep the part after `from`.
-        let rest = path.get(from.len()..).unwrap_or_default();
-        format!("{to}{rest}")
+        // `path` is `from` or below it; keep the segments after `from`.
+        let rest: Vec<&str> = path.split('/').skip(depth).collect();
+        if rest.is_empty() {
+            to.clone()
+        } else {
+            format!("{to}/{}", rest.join("/"))
+        }
     };
     for folder in &mut session.prefs.sticker_folders {
         if is_in_folder(Some(folder), &from) {
@@ -153,12 +164,7 @@ pub(crate) fn cmd_folder_delete(
 ) -> Result<Value, EngineError> {
     let p: FolderDeleteParams = parse_params(id, params)?;
     let path = folder_param(id, &p.path)?;
-    if !session
-        .prefs
-        .sticker_folders
-        .iter()
-        .any(|f| f.eq_ignore_ascii_case(&path))
-    {
+    if !has_folder(session, &path) {
         return Err(invalid(id, format!("unknown sticker folder `{path}`")));
     }
     let parent = parent_folder(&path);
@@ -525,6 +531,42 @@ mod tests {
         assert_eq!(out["deletedStickers"], 2);
         assert!(s.prefs.saved_elements.is_empty());
         assert!(run(&mut s, "element.folderCreate", json!({ "path": " / " })).is_err());
+    }
+
+    #[test]
+    fn folder_names_whose_case_changes_byte_length_rename_cleanly() {
+        let (mut s, a, _) = session_with_stickers();
+        // The Kelvin sign lowercases to an ASCII `k` (3 bytes to 1).
+        run(
+            &mut s,
+            "element.folderCreate",
+            json!({ "path": "\u{212A}elvin/Sub" }),
+        )
+        .unwrap();
+        run(
+            &mut s,
+            "element.setFolder",
+            json!({ "id": a, "folder": "kelvin/sub/" }),
+        )
+        .unwrap();
+        assert_eq!(
+            s.prefs.saved_elements[0].folder_path.as_deref(),
+            Some("\u{212A}elvin/Sub")
+        );
+        run(
+            &mut s,
+            "element.folderRename",
+            json!({ "from": "kelvin", "to": "Heat" }),
+        )
+        .unwrap();
+        assert_eq!(s.prefs.sticker_folders, ["Heat", "Heat/Sub"]);
+        assert_eq!(
+            s.prefs.saved_elements[0].folder_path.as_deref(),
+            Some("Heat/Sub")
+        );
+        assert!(is_in_folder(Some("Heat/Sub"), "heat"));
+        assert!(!is_in_folder(Some("Heater"), "Heat"));
+        assert!(!is_in_folder(Some("Heat"), "Heat/Sub"));
     }
 
     #[test]
