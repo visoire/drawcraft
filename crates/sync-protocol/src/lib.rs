@@ -64,6 +64,8 @@ pub const FEATURE_PRUNE_TO_LOCAL: &str = "prune_to_local";
 pub const FEATURE_ACCOUNT_TRASH: &str = "account_trash";
 /// Server capability: stores merge bases for three-way notebook merges.
 pub const FEATURE_MERGE_V1: &str = "merge_v1";
+/// The server answers `GET /api/v1/search`.
+pub const FEATURE_SEARCH: &str = "search";
 
 /// Long-poll bounds for `GET /api/v1/sync/wait` (`timeout_ms` is clamped into this range).
 pub const MIN_WAIT_TIMEOUT_MS: u64 = 1_000;
@@ -142,6 +144,35 @@ pub fn normalize_server_url(raw: &str) -> Result<String, ProtocolError> {
 
     validate_authority(authority)?;
     Ok(normalized)
+}
+
+/// Whether a web page may report its local accounts to `server_url`. A page served from the
+/// internet must not poll the visitor's own machine, so a server on this device is only reported
+/// to by a page that was also served from this device.
+#[must_use]
+pub fn local_discovery_allowed(page_host: &str, server_url: &str) -> bool {
+    let after_scheme = server_url
+        .split_once("://")
+        .map_or(server_url, |(_, rest)| rest);
+    let authority = after_scheme.split('/').next().unwrap_or("");
+    let server_host = if authority.starts_with('[') {
+        authority.split_inclusive(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    is_loopback_host(page_host) || !is_loopback_host(server_host)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 fn validate_authority(authority: &str) -> Result<(), ProtocolError> {
@@ -443,6 +474,27 @@ impl ServerInfoResponse {
     pub fn supports(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)
     }
+}
+
+/// One match of `GET /api/v1/search`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub anchor: drawcraft_doc::CitationAnchor,
+    /// Notebook title.
+    pub title: String,
+    /// `title`, `text`, `pdf` or `card`.
+    pub source: String,
+    pub snippet: String,
+}
+
+/// Answer of `GET /api/v1/search?q=`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SearchResponse {
+    pub hits: Vec<SearchHit>,
+    /// `false` while part of the account is not indexed yet: ask again.
+    pub complete: bool,
+    /// There are more matches than `limit` allowed.
+    pub more: bool,
 }
 
 /// Response of `GET /api/v1/sync/wait`: `changed` is `true` once the account's cursor or
@@ -1383,6 +1435,23 @@ mod tests {
             derive_username_from_email("alex.notes+1@example.com"),
             "alex.notes_1"
         );
+    }
+
+    #[test]
+    fn a_page_from_the_internet_does_not_report_to_this_device() {
+        let local = DEFAULT_SERVER_URL;
+        assert!(!local_discovery_allowed("example.github.io", local));
+        assert!(!local_discovery_allowed("example.com", "http://[::1]:8787"));
+        assert!(local_discovery_allowed("localhost", local));
+        assert!(local_discovery_allowed("127.0.0.1", local));
+        assert!(local_discovery_allowed(
+            "example.com",
+            "https://sync.example.com"
+        ));
+        assert!(local_discovery_allowed(
+            "example.com",
+            "http://100.64.0.2:8787"
+        ));
     }
 
     #[test]

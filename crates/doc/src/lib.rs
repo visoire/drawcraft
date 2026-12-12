@@ -21,6 +21,22 @@ pub use drawcraft_geom::Point;
 use drawcraft_geom::Rect;
 use serde::{Deserialize, Serialize};
 
+/// A place in a notebook that a search result or a quotation points at. It is not stored in
+/// documents.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CitationAnchor {
+    pub notebook_id: String,
+    /// Page index, from `0`.
+    pub page: u32,
+    /// `[x, y, width, height]` in page points; width and height are `0` when only the place of the
+    /// text is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<[f32; 4]>,
+    /// Characters of the quoted passage, as `[start, end)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub char_span: Option<[u32; 2]>,
+}
+
 pub mod study;
 pub use study::{
     Flashcard, MAX_FLASHCARDS, MAX_STUDY_TAPES_PER_PAGE, ReviewGrade, ReviewSchedule,
@@ -7919,6 +7935,10 @@ pub struct UserStudioConfig {
     /// `false` (default) is Pencil-only: the pencil draws and fingers pan/zoom. `true` lets a single finger draw too.
     #[serde(default, skip_serializing_if = "is_false")]
     pub finger_drawing: bool,
+    /// Writing near the right or bottom edge of a page makes the page larger (off by default).
+    /// Pages with a PDF or picture background keep their size.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub grow_page: bool,
     /// Invert PDF page lightness for dark reading.
     #[serde(default, skip_serializing_if = "is_false")]
     pub pdf_dark_mode: bool,
@@ -7987,6 +8007,7 @@ impl Default for UserStudioConfig {
             stylus_buttons: StylusButtonConfig::default(),
             left_handed: false,
             finger_drawing: false,
+            grow_page: false,
             pdf_dark_mode: false,
             pdf_filter: PdfFilter::None,
             pdf_filter_strength: drawcraft_color::DEFAULT_PDF_FILTER_STRENGTH,
@@ -8639,6 +8660,7 @@ impl UserStudioConfig {
             stylus_buttons: self.stylus_buttons.sanitized(),
             left_handed: self.left_handed,
             finger_drawing: self.finger_drawing,
+            grow_page: self.grow_page,
             pdf_dark_mode: self.pdf_dark_mode,
             pdf_filter: self.pdf_filter,
             pdf_filter_strength: drawcraft_color::sanitize_filter_strength(

@@ -64,6 +64,8 @@ struct StudyPrefsParams {
     #[serde(default)]
     finger_drawing: Option<bool>,
     #[serde(default)]
+    grow_page: Option<bool>,
+    #[serde(default)]
     pdf_dark_mode: Option<bool>,
     #[serde(default)]
     pdf_filter: Option<String>,
@@ -274,6 +276,7 @@ pub(crate) fn cmd_study_prefs(
     let p: StudyPrefsParams = parse_params(id, params)?;
     if p.left_handed.is_none()
         && p.finger_drawing.is_none()
+        && p.grow_page.is_none()
         && p.pdf_dark_mode.is_none()
         && p.pdf_filter.is_none()
         && p.pdf_filter_strength.is_none()
@@ -282,7 +285,7 @@ pub(crate) fn cmd_study_prefs(
     {
         return Err(invalid(
             id,
-            "requires at least one of `left_handed`, `finger_drawing`, `pdf_dark_mode`, `pdf_filter`, `pdf_filter_strength`, `pdf_contrast` or `pdf_brightness`",
+            "requires at least one of `left_handed`, `finger_drawing`, `grow_page`, `pdf_dark_mode`, `pdf_filter`, `pdf_filter_strength`, `pdf_contrast` or `pdf_brightness`",
         ));
     }
     let filter =
@@ -317,6 +320,9 @@ pub(crate) fn cmd_study_prefs(
     if let Some(v) = p.finger_drawing {
         session.prefs.finger_drawing = v;
     }
+    if let Some(v) = p.grow_page {
+        session.prefs.grow_page = v;
+    }
     if let Some(v) = p.pdf_dark_mode {
         session.prefs.set_pdf_dark_mode(v);
     }
@@ -339,6 +345,7 @@ pub(crate) fn cmd_study_prefs(
         "pdf_brightness": session.prefs.pdf_brightness,
         "left_handed": session.prefs.left_handed,
         "finger_drawing": session.prefs.finger_drawing,
+        "grow_page": session.prefs.grow_page,
         "pdf_dark_mode": session.prefs.pdf_dark_mode,
         "pdf_filter": session.prefs.effective_pdf_filter().name(),
         "pdf_filter_strength": session.prefs.pdf_filter_strength,

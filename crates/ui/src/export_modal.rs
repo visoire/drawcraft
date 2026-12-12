@@ -655,12 +655,18 @@ fn draw_page_scope_options(
                 app.view.export_separate_files = checked;
             }
 
+            let image = matches!(
+                app.view.export_format,
+                FileDialogKind::Png | FileDialogKind::Svg
+            );
             let hint = if !can_split {
                 "Exports the selected single page."
             } else if checked {
-                "Generate one numbered file per page preserving selection order."
+                "On: one numbered file per page, in order."
+            } else if image && target_pages.is_none() {
+                "Off: only the current page is exported. An image holds one page."
             } else {
-                "Combine exported pages into a single file preserving selection order."
+                "Off: the pages go into one file, in order."
             };
             ui.add(egui::Label::new(RichText::new(hint).size(11.0).color(t.text_muted)).wrap());
 

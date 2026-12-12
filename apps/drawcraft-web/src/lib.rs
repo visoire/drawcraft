@@ -13,6 +13,8 @@ pub mod touch_source;
 pub mod web_keyboard;
 
 #[cfg(target_arch = "wasm32")]
+mod web_audio;
+#[cfg(target_arch = "wasm32")]
 mod web_files;
 #[cfg(target_arch = "wasm32")]
 mod web_live_sync;
@@ -35,7 +37,7 @@ mod web {
     use wasm_bindgen::prelude::wasm_bindgen;
     use wasm_bindgen::{JsCast, JsValue};
 
-    use super::{web_files, web_keyboard, web_ocr, web_storage, web_stylus, web_sync};
+    use super::{web_audio, web_files, web_keyboard, web_ocr, web_storage, web_stylus, web_sync};
 
     /// Starts the DrawCraft web application on the specified HTML canvas and removes
     /// the loading overlay once initialization completes.
@@ -61,6 +63,7 @@ mod web {
         // session opens. A missing backend only disables saving; the app still starts.
         let (storage, cached) = web_storage::WebStorage::open_and_load().await;
         let recognized_text = web_storage::load_recognized_text().await;
+        let audio_index = web_storage::load_audio_index().await;
         web_keyboard::install();
         let touch_device = web_sys::window().is_some_and(|w| w.navigator().max_touch_points() > 0);
 
@@ -74,6 +77,9 @@ mod web {
                     let mut session = Session::open_web_cache(cached.as_deref());
                     if let Some(json) = &recognized_text {
                         session.load_recognized_text(json);
+                    }
+                    if let Some(json) = &audio_index {
+                        session.load_audio_index(json);
                     }
                     let file_events: web_files::SharedFileEvents = Arc::new(Mutex::new(Vec::new()));
                     let ctx_slot: web_files::SharedEguiCtx =
@@ -170,6 +176,7 @@ mod web {
                         })),
                         ocr_poll: Some(Box::new(move || ocr_poll.drain())),
                         save_recognized_text: Some(Box::new(web_storage::recognized_text_writer())),
+                        audio: web_audio::host(web_storage::audio_index_writer()),
                         open_dropped_file: Some(Box::new(move |file| {
                             web_files::handle_dropped_file(
                                 file,

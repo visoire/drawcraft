@@ -16,6 +16,7 @@ members = [
     "crates/format",
     "crates/compose",
     "crates/ocr",
+    "crates/scan",
     # L4 Storage & Sync runtime
     "crates/storage",
     "crates/sync",
@@ -36,7 +37,7 @@ members = [
 exclude = ["crates/ffi"]
 
 [workspace.package]
-version = "1.2.0"
+version = "1.3.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -57,6 +58,7 @@ drawcraft-sync-protocol = { path = "crates/sync-protocol" }
 drawcraft-format = { path = "crates/format" }
 drawcraft-compose = { path = "crates/compose" }
 drawcraft-ocr = { path = "crates/ocr" }
+drawcraft-scan = { path = "crates/scan" }
 drawcraft-storage = { path = "crates/storage" }
 drawcraft-sync = { path = "crates/sync" }
 drawcraft-engine = { path = "crates/engine" }
@@ -82,6 +84,8 @@ winit = { version = "0.30", default-features = false, features = ["wayland-dlope
 hayro = "0.9"
 # Text recognition (MIT OR Apache-2.0). Only the optional `ocrs` feature of `drawcraft-ocr` uses them.
 ocrs = "0.14"
+rten-imageproc = "0.28"
+rten-tensor = "0.28"
 rten = "0.28"
 # Vector page images: no text or raster-image features, so no new crates (all already in the lockfile).
 resvg = { version = "0.45.1", default-features = false }

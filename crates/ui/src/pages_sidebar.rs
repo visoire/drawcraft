@@ -1182,7 +1182,68 @@ fn attach_page_tile_context_menu(
             crate::export_modal::open_for_pages(app, targets);
             ui.close();
         }
+        let single = !(app.view.pages_select_mode && app.view.selected_page_indices.len() > 1);
+        if single && let Some(action) = page_menu_actions(app, ui, t) {
+            run_page_menu_action(app, page_idx, action);
+            ui.close();
+        }
     });
+}
+
+/// Page actions offered on a thumbnail besides export.
+#[derive(Clone, Copy)]
+enum PageMenuAction {
+    Bookmark,
+    Duplicate,
+    Rotate,
+    Delete,
+}
+
+fn page_menu_actions(app: &DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) -> Option<PageMenuAction> {
+    let many = app.session.doc.page_count() > 1;
+    let entries = [
+        (PageMenuAction::Bookmark, Icon::Bookmark, "Bookmark", true),
+        (
+            PageMenuAction::Duplicate,
+            Icon::Duplicate,
+            "Duplicate",
+            true,
+        ),
+        (PageMenuAction::Rotate, Icon::RotateCw, "Rotate", true),
+        (PageMenuAction::Delete, Icon::Trash, "Delete", many),
+    ];
+    let mut chosen = None;
+    for (action, icon, label, enabled) in entries {
+        let danger = matches!(action, PageMenuAction::Delete);
+        if crate::library_folders::menu_item(ui, icon, label, enabled, danger, t).clicked()
+            && enabled
+        {
+            chosen = Some(action);
+        }
+    }
+    chosen
+}
+
+fn run_page_menu_action(app: &mut DrawCraftApp, page_idx: usize, action: PageMenuAction) {
+    crate::canvas::commit_pending_text(app);
+    let index = json!({ "index": page_idx });
+    let result = match action {
+        PageMenuAction::Bookmark => app.session.execute("page.setBookmark", &index),
+        // Duplicating works on the open page, so open this one first.
+        PageMenuAction::Duplicate => app
+            .session
+            .execute("page.select", &index)
+            .and_then(|_| app.session.execute("page.duplicate", &json!({}))),
+        PageMenuAction::Rotate => app.session.execute(
+            "page.rotate",
+            &json!({ "index": page_idx, "quarter_turns": 1 }),
+        ),
+        PageMenuAction::Delete => app.session.execute("page.remove", &index),
+    };
+    if result.is_ok() {
+        app.mesh_cache.clear();
+        app.view.fit_requested = true;
+    }
 }
 
 fn draw_page_tile(

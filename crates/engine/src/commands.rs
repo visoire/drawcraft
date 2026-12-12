@@ -289,6 +289,16 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Update the position, size, or rotation of a placed page image",
     },
     CommandSpec {
+        id: "scan.detect",
+        label: "Find Sheet In Picture",
+        description: "Find the four corners of a photographed sheet of paper in a picture of the active page",
+    },
+    CommandSpec {
+        id: "scan.process",
+        label: "Scan Picture",
+        description: "Replace a photo of a page with a straightened, evenly lit scan; corners, flatten, even_light and look are optional",
+    },
+    CommandSpec {
         id: "image.insertSvg",
         label: "Insert Vector Image",
         description: "Check SVG markup and place it as a vector image on the active page",
@@ -651,7 +661,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "prefs.setStudy",
         label: "Set Study Preferences",
-        description: "Set left-handed layout, Pencil-only vs finger drawing, and the PDF reading filter",
+        description: "Set left-handed layout, Pencil-only vs finger drawing, growing pages, and the PDF reading filter",
     },
     CommandSpec {
         id: "flashcard.due",
@@ -1372,6 +1382,8 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "image.insert" => cmd_image_insert(session, id, params),
         "image.update" => cmd_image_update(session, id, params),
         "image.insertSvg" => cmd_image_insert_svg(session, id, params),
+        "scan.detect" => crate::scan::cmd_scan_detect(session, id, params),
+        "scan.process" => crate::scan::cmd_scan_process(session, id, params),
         "selection.transform" => cmd_transform_selection(session, id, params),
         "selection.update" => cmd_update_selection(session, id, params),
         "selection.delete" => cmd_delete_selection(session, id, params),
@@ -2017,7 +2029,7 @@ fn decode_and_normalize_image(
     if w == 0 || h == 0 {
         return Err(invalid(id, "image dimensions must be non-zero"));
     }
-    let mut rgba = if w > MAX_NORMALIZED_DIM || h > MAX_NORMALIZED_DIM {
+    let rgba = if w > MAX_NORMALIZED_DIM || h > MAX_NORMALIZED_DIM {
         let scale = (f64::from(MAX_NORMALIZED_DIM) / f64::from(w))
             .min(f64::from(MAX_NORMALIZED_DIM) / f64::from(h));
         let new_w = (f64::from(w) * scale)
@@ -2030,7 +2042,14 @@ fn decode_and_normalize_image(
     } else {
         rgba
     };
+    encode_image_png(id, rgba)
+}
 
+/// PNG bytes of a page picture, shrinking the picture until they fit the per-image limit.
+pub(crate) fn encode_image_png(
+    id: &str,
+    mut rgba: image::RgbaImage,
+) -> Result<(u32, u32, Vec<u8>), EngineError> {
     let mut png = drawcraft_raster::png_encode(rgba.width(), rgba.height(), rgba.as_raw())
         .map_err(|e| invalid(id, format!("failed to encode PNG: {e}")))?;
     for _ in 0..4 {

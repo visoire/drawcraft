@@ -1,0 +1,12 @@
+[package]
+name = "drawcraft-scan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Turns a photo of a page into a flat, evenly lit scan: corner detection, perspective and curl correction"
+
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true

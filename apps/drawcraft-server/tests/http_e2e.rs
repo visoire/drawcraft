@@ -10,7 +10,7 @@ use drawcraft_server::config::ServerOptions;
 use drawcraft_sync::{ActiveAccountSession, SyncError, SyncHttpClient};
 use drawcraft_sync_protocol::{
     FEATURE_SYNC_WAIT, LocalNotebookChange, LoginRequest, RegisterRequest, SERVICE_NAME,
-    SyncPullResponse, SyncPushRequest, SyncWaitResponse, canonical_document_hash,
+    SearchResponse, SyncPullResponse, SyncPushRequest, SyncWaitResponse, canonical_document_hash,
     canonical_document_hash_v2,
 };
 
@@ -340,4 +340,59 @@ fn unauthenticated_sync_is_rejected() {
         .call()
         .unwrap();
     assert_eq!(resp.status().as_u16(), 401);
+}
+
+#[test]
+fn search_finds_text_in_own_notebooks_only_and_follows_changes() {
+    let server = TestServer::start("search");
+    let client = SyncHttpClient::new();
+    let url = server.url();
+    let mut ada = register(&client, &url, "ada@example.org");
+    let bob = register(&client, &url, "bob@example.org");
+    let doc = notebook("nb-search", "The mitochondria is the powerhouse");
+    client
+        .push_with_refresh(&mut ada, &push_request(&doc, 0))
+        .unwrap();
+
+    let ask = |token: &str, q: &str| {
+        let mut response = agent()
+            .get(&format!("{url}/api/v1/search?q={q}"))
+            .header("Authorization", &format!("Bearer {token}"))
+            .call()
+            .unwrap();
+        let status = response.status().as_u16();
+        let body = response.body_mut().read_to_string().unwrap();
+        (status, body)
+    };
+    let found = |token: &str, q: &str| {
+        let (status, body) = ask(token, q);
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str::<SearchResponse>(&body).unwrap()
+    };
+
+    let info = SyncHttpClient::new().health(&url).unwrap();
+    assert!(info.supports(drawcraft_sync_protocol::FEATURE_SEARCH));
+
+    let answer = found(&ada.access_token, "MITOCHONDRIA");
+    assert!(answer.complete && !answer.more);
+    assert_eq!(answer.hits.len(), 1);
+    let hit = &answer.hits[0];
+    assert_eq!(hit.anchor.notebook_id, "nb-search");
+    assert_eq!((hit.anchor.page, hit.source.as_str()), (0, "text"));
+    assert_eq!(hit.anchor.char_span, Some([4, 16]));
+    assert!(hit.snippet.contains("powerhouse"));
+
+    // Another account sees nothing of it, and nobody searches without signing in.
+    assert!(found(&bob.access_token, "mitochondria").hits.is_empty());
+    assert_eq!(ask("not-a-token", "mitochondria").0, 401);
+    assert_eq!(ask(&ada.access_token, "%20").0, 400);
+
+    // A changed notebook is read again.
+    let mut changed = notebook("nb-search", "Ribosomes build proteins");
+    changed.updated_at_ms = 2_000;
+    client
+        .push_with_refresh(&mut ada, &push_request(&changed, 1))
+        .unwrap();
+    assert!(found(&ada.access_token, "mitochondria").hits.is_empty());
+    assert_eq!(found(&ada.access_token, "ribosomes").hits.len(), 1);
 }

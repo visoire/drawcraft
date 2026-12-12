@@ -10,7 +10,10 @@
     clippy::unreachable
 )]
 
+pub use audio_ui::{AudioHost, AudioStatus, Playback};
+
 pub mod account_modal;
+mod audio_ui;
 pub mod canvas;
 pub mod chrome;
 pub mod color_picker;
@@ -32,6 +35,7 @@ pub mod pages_sidebar;
 pub mod pdf_view;
 pub mod profile_screen;
 mod scan;
+mod scan_review;
 pub mod search_bar;
 pub mod study_ui;
 pub mod stylus;
@@ -53,6 +57,9 @@ use drawcraft_doc::{
 use drawcraft_engine::Session;
 use drawcraft_paint::RibbonMesh;
 use serde_json::json;
+
+/// Below this width (in points) the editor drops side panels and secondary header buttons.
+const NARROW_EDITOR_WIDTH: f32 = 700.0;
 
 /// Top-level workspace screen mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -250,8 +257,12 @@ pub struct ViewState {
     pub library_show_shared: bool,
     pub library_show_marketplace: bool,
     pub pending_camera_note_title: Option<String>,
-    /// The next picked image is a Document Scan and gets flattened and contrast-enhanced.
+    /// The next picked image is a Document Scan: its sheet is cut out and cleaned up.
     pub pending_camera_scan: bool,
+    /// The recordings window and what the host last reported about sound.
+    pub(crate) audio: audio_ui::AudioView,
+    /// The open corner review of a scan.
+    pub(crate) scan_review: Option<scan_review::ScanReview>,
     pub library_show_trash: bool,
     pub last_autosave_s: f64,
     /// Pacing of autosave retries after failed writes (1 s doubling to 32 s).
@@ -444,6 +455,12 @@ pub struct ViewState {
     pub last_copied_plain_text: Option<String>,
     pub rich_fonts_installed: bool,
     pub last_canvas_rect: Option<egui::Rect>,
+    /// What the last "fit page" produced; used to fit again when the canvas changes size.
+    pub(crate) last_fit: Option<canvas::FitMemo>,
+    /// The editor is too narrow for the full chrome (phones, small split views).
+    pub(crate) narrow_layout: bool,
+    /// Whether the pages sidebar was open before the layout turned narrow.
+    sidebar_before_narrow: bool,
     pub first_access_nickname: String,
     pub first_access_error: Option<String>,
     pub first_access_focus_pending: bool,
@@ -468,6 +485,8 @@ impl Default for ViewState {
             library_show_marketplace: false,
             pending_camera_note_title: None,
             pending_camera_scan: false,
+            scan_review: None,
+            audio: audio_ui::AudioView::default(),
             library_show_trash: false,
             last_autosave_s: 0.0,
             autosave_backoff: drawcraft_storage::RetryBackoff::default(),
@@ -641,6 +660,9 @@ impl Default for ViewState {
             last_copied_plain_text: None,
             rich_fonts_installed: false,
             last_canvas_rect: None,
+            last_fit: None,
+            narrow_layout: false,
+            sidebar_before_narrow: false,
             first_access_nickname: String::new(),
             first_access_error: None,
             first_access_focus_pending: false,
@@ -873,6 +895,8 @@ pub struct PlatformHooks {
     pub ocr_start: Option<OcrStartFn>,
     pub ocr_poll: Option<OcrPollFn>,
     pub save_recognized_text: Option<SaveTextFn>,
+    /// Records and plays sound. Without it the app offers no recording.
+    pub audio: Option<Box<dyn AudioHost>>,
     pub open_dropped_file: Option<OpenDroppedFileFn>,
     pub save_web_cache: Option<SaveWebCacheFn>,
     pub storage_status: Option<StorageStatusFn>,
@@ -1671,11 +1695,11 @@ impl DrawCraftApp {
                 }
             }
             if let PickedOpenFile::Bytes { bytes, .. } = picked {
-                let _ = self.insert_image_from_bytes(&scan_or_original(is_scan, &bytes));
+                self.insert_picked_photo(is_scan, &bytes);
             } else if let PickedOpenFile::Path(path) = picked {
                 match std::fs::read(&path) {
                     Ok(bytes) => {
-                        let _ = self.insert_image_from_bytes(&scan_or_original(is_scan, &bytes));
+                        self.insert_picked_photo(is_scan, &bytes);
                     }
                     Err(err) => {
                         let msg = format!("Failed to read image: {err}");
@@ -1877,6 +1901,11 @@ impl DrawCraftApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        self.handle_interface_scale_keys(ctx);
+        // The scan window takes all input, including Escape.
+        if self.view.scan_review.is_some() {
+            return;
+        }
         if self.view.active_modal.is_some() {
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 if self.view.active_modal == Some(modal::ActiveModal::FirstAccessNickname) {
@@ -1894,6 +1923,20 @@ impl DrawCraftApp {
         }
         if self.view.color_picker.open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.view.color_picker.close();
+            return;
+        }
+        if self.view.audio.open
+            && !self.view.study.palette_open
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            audio_ui::close(self);
+            return;
+        }
+        if self.view.study.flashcards_open
+            && !self.view.study.palette_open
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.view.study.flashcards_open = false;
             return;
         }
         if ctx.egui_wants_keyboard_input() {
@@ -2263,6 +2306,41 @@ impl DrawCraftApp {
         }
     }
 
+    /// Closes the side panels when the editor becomes too narrow to hold them next to the page,
+    /// and brings the pages sidebar back once there is room again.
+    fn adapt_to_width(&mut self, width: f32) {
+        let narrow = width < NARROW_EDITOR_WIDTH;
+        if narrow == self.view.narrow_layout {
+            return;
+        }
+        self.view.narrow_layout = narrow;
+        if narrow {
+            self.view.sidebar_before_narrow = self.view.pages_sidebar_open;
+            self.view.pages_sidebar_open = false;
+            self.view.inspector_open = false;
+        } else if self.view.sidebar_before_narrow {
+            self.view.pages_sidebar_open = true;
+        }
+    }
+
+    /// Ctrl/Cmd with plus or minus scales the whole interface; Ctrl/Cmd+0 resets it outside the
+    /// editor. In the editor Ctrl/Cmd+0 is "fit page width", which the toolkit's own zoom keys
+    /// would otherwise swallow, so those are switched off.
+    fn handle_interface_scale_keys(&self, ctx: &egui::Context) {
+        use egui::gui_zoom::{kb_shortcuts, zoom_in, zoom_out};
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(shortcut));
+        if pressed(&kb_shortcuts::ZOOM_IN) || pressed(&kb_shortcuts::ZOOM_IN_SECONDARY) {
+            zoom_in(ctx);
+        }
+        if pressed(&kb_shortcuts::ZOOM_OUT) {
+            zoom_out(ctx);
+        }
+        if self.view.screen != AppScreen::Editor && pressed(&kb_shortcuts::ZOOM_RESET) {
+            ctx.set_zoom_factor(1.0);
+        }
+    }
+
     fn sync_ui_scale_after_render(&mut self, ctx: &egui::Context) {
         let prefs_scale =
             drawcraft_doc::UserStudioConfig::sanitize_ui_scale(self.session.prefs.ui_scale);
@@ -2385,6 +2463,7 @@ impl DrawCraftApp {
         }
         self.pump_import_queue(&ctx);
         sync_worker::poll_and_tick(self, &ctx, now_ms);
+        audio_ui::poll(self, &ctx);
         self.pump_background_autosave(now_s);
 
         if self.session.tick_live_catch_up(now_ms) {
@@ -2405,6 +2484,7 @@ impl DrawCraftApp {
                 home::show(self, ui);
             }
             AppScreen::Editor => {
+                self.adapt_to_width(ui.max_rect().width());
                 let focus = self.view.study.focus_mode;
                 if !focus {
                     chrome::show(self, ui);
@@ -2462,6 +2542,7 @@ impl DrawCraftApp {
             && self.view.active_modal.is_none()
             && !self.view.text_editing
             && !self.view.text_link_editor_open
+            && self.view.scan_review.is_none()
             && !ctx.egui_wants_keyboard_input();
         let paste_triggered = self.view.paste_requested
             || events
@@ -2950,7 +3031,32 @@ impl DrawCraftApp {
     }
 }
 
-/// Document Scan: same capture sheet as Photo, but the picture is flattened into a clean page.
+impl DrawCraftApp {
+    /// Adds a picked photo. For Document Scan the corners are shown for checking when the edges
+    /// of a sheet are found; a photo without them (a page that fills the frame) is cleaned up as
+    /// a whole.
+    fn insert_picked_photo(&mut self, is_scan: bool, bytes: &[u8]) {
+        let before = self.session.doc.images.len();
+        if !self.insert_image_from_bytes(bytes) || !is_scan {
+            return;
+        }
+        let count = self.session.doc.images.len();
+        if count <= before || scan_review::open(self, count - 1, true) {
+            return;
+        }
+        let cleaned = scan_or_original(is_scan, bytes);
+        if matches!(cleaned, std::borrow::Cow::Owned(_))
+            && self
+                .session
+                .execute("edit.undo", &serde_json::json!({}))
+                .is_ok()
+        {
+            let _ = self.insert_image_from_bytes(&cleaned);
+        }
+    }
+}
+
+/// Document Scan: same capture sheet as Photo, but the picture is turned into a clean page.
 pub(crate) fn trigger_document_scan(app: &mut DrawCraftApp) -> bool {
     app.view.pending_camera_scan = true;
     let started = trigger_camera_capture_note(app, "Scanned Document");
@@ -3553,6 +3659,22 @@ pub fn default_pen_kind() -> PenKind {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn narrow_editor_closes_the_side_panels_and_brings_the_pages_back() {
+        let mut app = crate::DrawCraftApp::default();
+        app.view.pages_sidebar_open = true;
+        app.view.inspector_open = true;
+        app.adapt_to_width(390.0);
+        assert!(!app.view.pages_sidebar_open && !app.view.inspector_open);
+        // Opened by hand on the narrow layout, it stays open.
+        app.view.pages_sidebar_open = true;
+        app.adapt_to_width(400.0);
+        assert!(app.view.pages_sidebar_open);
+        app.view.pages_sidebar_open = false;
+        app.adapt_to_width(1200.0);
+        assert!(app.view.pages_sidebar_open);
+    }
+
     use super::*;
 
     #[cfg(not(target_arch = "wasm32"))]

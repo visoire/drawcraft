@@ -6,7 +6,7 @@
 //! proprietary format and are not converted: pages come from the embedded background PDF, or the
 //! preview picture when a notebook has no PDF.
 
-use drawcraft_format::import::{self, ArchiveKind, DocxBlock, ImportedNotebook};
+use drawcraft_format::import::{self, ArchiveKind, AudioKind, DocxBlock, ImportedNotebook};
 use serde_json::json;
 
 use crate::{AppScreen, DrawCraftApp, PickedOpenFile};
@@ -23,6 +23,9 @@ pub struct ImportQueue {
     pub total: usize,
     pub done: usize,
     pub preview_only: usize,
+    /// Audio recordings taken over, and those this device cannot keep.
+    pub audio_kept: usize,
+    pub audio_left_out: usize,
     pub failed: usize,
 }
 
@@ -210,13 +213,46 @@ impl DrawCraftApp {
         if q.failed > 0 {
             msg.push_str(&format!(" {} could not be read.", q.failed));
         }
+        if q.audio_kept > 0 {
+            msg.push_str(&format!(
+                " {} audio recordings were added; their link to the handwriting is not converted.",
+                q.audio_kept
+            ));
+        }
+        if q.audio_left_out > 0 {
+            msg.push_str(&format!(
+                " {} audio recordings were left out: this device cannot keep them.",
+                q.audio_left_out
+            ));
+        }
         msg.push_str(" Handwriting strokes of the source app are not converted.");
         self.session.last_export_status = Some(msg);
         self.view.screen = AppScreen::Home;
         self.view.last_autosave_s = -10.0;
     }
 
-    fn import_backup_notebook(&mut self, nb: ImportedNotebook) -> bool {
+    /// Keeps the recordings of the notebook that was just created, where sound can be stored.
+    fn import_backup_audio(&mut self, audio: &[(AudioKind, Vec<u8>)]) {
+        for (kind, bytes) in audio {
+            let stored = self.hooks.audio.is_some()
+                && match self.session.audio_import(kind.mime()) {
+                    Ok(id) => {
+                        if let Some(host) = self.hooks.audio.as_mut() {
+                            host.store(id, kind.mime(), bytes);
+                        }
+                        true
+                    }
+                    Err(_) => false,
+                };
+            if stored {
+                self.view.import_queue.audio_kept += 1;
+            } else {
+                self.view.import_queue.audio_left_out += 1;
+            }
+        }
+    }
+
+    pub(crate) fn import_backup_notebook(&mut self, nb: ImportedNotebook) -> bool {
         if !nb.folder_path.is_empty() {
             let _ = self
                 .session
@@ -247,6 +283,7 @@ impl DrawCraftApp {
                     &json!({ "folder_path": nb.folder_path }),
                 );
             }
+            self.import_backup_audio(&nb.audio);
             return true;
         }
         let payload = json!({
@@ -260,6 +297,7 @@ impl DrawCraftApp {
         if let Some(preview) = nb.thumbnail.or_else(|| nb.images.into_iter().next()) {
             let _ = self.insert_image_from_bytes(&preview);
         }
+        self.import_backup_audio(&nb.audio);
         true
     }
 

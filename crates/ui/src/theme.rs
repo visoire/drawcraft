@@ -164,7 +164,8 @@ pub fn apply_visuals(ctx: &egui::Context, theme: UiTheme) {
     visuals.widgets.noninteractive.corner_radius = control_radius;
 
     // Ghost controls: no fill and no outline at rest.
-    visuals.widgets.inactive.bg_fill = t.field_bg;
+    // Checkbox boxes and slider rails use this fill; the field color would vanish on white.
+    visuals.widgets.inactive.bg_fill = t.border;
     visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     visuals.widgets.inactive.bg_stroke = no_stroke;
     visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, t.text);

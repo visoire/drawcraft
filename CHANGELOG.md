@@ -2,6 +2,37 @@
 
 All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+## [1.3.0] - 2026-12-12
+
+### Added
+- The sync server searches all notebooks of an account (`GET /api/v1/search`, feature `search`): titles, text boxes, PDF page text and flashcards, each match with its notebook, page and place. The app has no screen for it yet.
+- "Grow page while writing" (`...` menu or command palette, off by default): writing near the right or bottom edge makes the page larger, up to 8192 points a side; Undo takes the room back with the stroke. Pages with a PDF or picture background keep their size. This is not an infinite canvas: it does not grow to the left or upwards.
+- Record audio while writing (web app, including iPad): "Audio recordings" in the `...` menu or "Record audio" in the command palette. During playback the ink written at that moment is marked, and with "Tap ink to jump there" a tap on a stroke plays from when it was written. Recordings and their timing stay on the device that made them: they are not part of notebook files and do not sync. The desktop app does not record. Tested with a generated sound in a desktop browser, not with a real microphone or on an iPad.
+- Importing a notebook backup also takes over its audio recordings (web app). Their link to the handwriting is not converted.
+- Text recognition works on the public web app: the deploy fetches the two published `ocrs` model files (about 12 MB, CC BY-SA 4.0, license and credit next to them) and the browser downloads them on first use.
+- `drawcraft-cli mcp` serves notebooks to an assistant (Model Context Protocol over standard input and output): list, read, search, add flashcards and text, undo. It only reaches libraries inside the folder given as `--automation-read-root` and only changes those inside `--automation-write-root`. Details in `docs/MCP.md`.
+- Photos of a sheet of paper can be scanned on the device: select the picture and press "Scan", or use "Scan photo: straighten and clean" in the command palette. The corners are found, the perspective and curled edges are straightened and shadows are removed; Undo brings the photo back. A window shows the photo with its four corners: drag them, pick color, grayscale or black and white, then scan. "Document Scan" on the home screen opens it for the camera photo when it finds the edges of a sheet. Engine commands `scan.detect` and `scan.process` (`corners`, `flatten`, `even_light`, `look`: `color`, `grayscale`, `blackWhite`). Tested on drawn pictures, not on real photos.
+
+### Changed
+
+- Text recognition uses the model files that the `ocrs` author publishes (`docs/THIRD_PARTY_MODELS.md` lists them with sizes and hashes). The desktop app refuses the two files listed for 1.2.0; replace them.
+- The `...` menu now also opens all commands, find in notebook, flashcards and focus mode.
+- A page thumbnail's menu can bookmark, duplicate, rotate and delete the page, besides export.
+- On phone-width windows the side panels close, the header keeps only the essential buttons and the tool strip scrolls sideways.
+- Notebook cover titles wrap between words.
+
+### Fixed
+
+- The page is fitted again when the window is resized or a panel opens, instead of staying tiny or off-center.
+- Escape closes the Flashcards window.
+- Checkbox boxes and slider rails are visible on white panels in the light theme.
+- Text recognition in the web app no longer fails with "not the expected file" when the browser still holds an older model file.
+- Ctrl/Cmd+0 fits the page width again; the browser no longer takes Ctrl/Cmd+K, F, D, Y, 0 and 9 away from the web app.
+- The export dialog says what "separate files" does for images and documents.
+- A web page served from the internet no longer contacts a sync server on the visitor's own computer to report local accounts.
+
 ## [1.2.0] - 2026-12-12
 
 ### Added

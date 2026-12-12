@@ -1,4 +1,4 @@
-﻿//! DrawCraft self-hosted sync server: HTTP API (`axum`) over an embedded `redb` database.
+//! DrawCraft self-hosted sync server: HTTP API (`axum`) over an embedded `redb` database.
 //!
 //! The server is headless. [`ServerRuntime`] runs it on a background thread (used by the
 //! `serve` command and by integration tests); the admin commands open the database directly
@@ -18,6 +18,7 @@ pub mod app;
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod search;
 pub mod sync_routes;
 
 use std::net::SocketAddr;

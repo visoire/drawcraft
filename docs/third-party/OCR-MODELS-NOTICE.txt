@@ -1,0 +1,9 @@
+The files text-detection.onnx and text-recognition.onnx in this folder are data, not part of the
+DrawCraft program.
+
+Author: Robert Knight, the ocrs project (https://github.com/robertknight/ocrs).
+Source: https://huggingface.co/robertknight/ocrs, revision df0edd170279, published there as
+text-detection-ssfbcj81.onnx and text-rec-checkpoint-s52qdbqt.onnx.
+Changes: the files are renamed; their contents are unmodified.
+License: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0), see
+LICENSE-CC-BY-SA-4.0.txt in this folder. No warranty.

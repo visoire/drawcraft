@@ -62,6 +62,14 @@ Servers with the `sync_wait` feature hold `GET /sync/wait?since=<cursor>&prefs_v
 
 A failed wait is retried after 1 second, doubling up to 60 seconds with plus or minus 20 % jitter. The regular schedule keeps running in any case.
 
+## Search
+
+Servers with the `search` feature answer `GET /search?q=<text>&limit=<n>` (signed in; `q` up to 256 characters, `limit` 1 to 200, default 50) with matches from all notebooks of the account that are not deleted. Matching ignores case and collapses runs of white space. Searched are notebook titles, text boxes, the text of PDF pages used as backgrounds, and flashcards. Handwriting and text recognized on a device are not on the server.
+
+The answer is `{hits, complete, more}`. A hit is `{anchor, title, source, snippet}`; `source` is `title`, `text`, `pdf` or `card`, and `anchor` is `{notebook_id, page, bbox?, char_span?}` with the page counted from 0 and `bbox` as `[x, y, width, height]` in page points. `more` says that matches were left out. `complete: false` says that part of the account is not indexed yet: one request reads at most 200 PDF pages, so ask again. The index is kept in memory (at most 8 million characters per account, 32 accounts) and is rebuilt from the stored notebooks after a restart.
+
+The app has no screen for this search yet.
+
 ## Client pacing
 
 | Situation | Delay |

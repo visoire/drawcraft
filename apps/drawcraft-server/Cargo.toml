@@ -15,6 +15,7 @@ name = "drawcraft-server"
 path = "src/main.rs"
 
 [dependencies]
+drawcraft-compose.workspace = true
 drawcraft-doc.workspace = true
 drawcraft-format.workspace = true
 drawcraft-sync-protocol.workspace = true

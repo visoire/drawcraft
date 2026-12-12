@@ -9,7 +9,7 @@ use drawcraft_sync_protocol::{
     ApiErrorBody, AuthResponse, ChangeEmailRequest, ERR_CODE_PASSWORD_CHANGE_REQUIRED,
     ERR_CODE_PASSWORD_RESET_REQUIRED, LocalDiscoverySummary, LogoutRequest, PruneToLocalRequest,
     PruneToLocalResponse, RefreshRequest, ServerInfoResponse, SyncPullResponse, SyncPushRequest,
-    SyncPushResponse, UserProfile, normalize_server_url, now_unix_ms,
+    SyncPushResponse, UserProfile, local_discovery_allowed, normalize_server_url, now_unix_ms,
 };
 use drawcraft_ui::sync_worker::{
     SyncWorkerCommand, SyncWorkerEvent, build_change_email_request, build_change_password_request,
@@ -59,6 +59,12 @@ async fn execute_async_command(cmd: SyncWorkerCommand) -> Option<SyncWorkerEvent
         }
         SyncWorkerCommand::ReportLocalDiscovery { server_url, report } => {
             let norm = normalize_server_url(&server_url).unwrap_or(server_url);
+            let page_host = web_sys::window()
+                .and_then(|window| window.location().hostname().ok())
+                .unwrap_or_default();
+            if !local_discovery_allowed(&page_host, &norm) {
+                return None;
+            }
             let _: Result<LocalDiscoverySummary, SyncError> = fetch_json(
                 &format!("{norm}/api/v1/discovery/local-accounts"),
                 "POST",

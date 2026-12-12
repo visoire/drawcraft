@@ -291,6 +291,19 @@ fn place_tape(app: &mut DrawCraftApp, xf: Affine2, a: Pos2, b: Pos2) {
     );
 }
 
+/// Opens the scan review for a photo on the page: the selected picture, else the first one.
+pub(crate) fn scan_picture(app: &mut DrawCraftApp) {
+    let index = match app.view.selected_object {
+        Some(crate::SelectedObject::Image(index)) => index,
+        _ if app.session.doc.images.is_empty() => {
+            set_status(app, "Add a photo to this page first.".to_string());
+            return;
+        }
+        _ => 0,
+    };
+    crate::scan_review::open(app, index, false);
+}
+
 /// Reads the printed text of the current page (its PDF background, else its first picture) so that
 /// the search bar finds it. The result stays in the session only.
 fn read_page_text(app: &mut DrawCraftApp) {
@@ -897,11 +910,15 @@ enum PaletteAction {
     ToggleTheme,
     ToggleLeftHanded,
     ToggleFingerDrawing,
+    ToggleGrowPage,
     TogglePdfDark,
     FindInNotebook,
+    ScanPicture,
     ReadPageText,
     ReadAllText,
     StopReadingText,
+    RecordAudio,
+    AudioRecordings,
 }
 
 const PALETTE_ACTIONS: &[(PaletteAction, &str, &str)] = &[
@@ -916,9 +933,20 @@ const PALETTE_ACTIONS: &[(PaletteAction, &str, &str)] = &[
     (PaletteAction::StudyTape, "Study tape tool", ""),
     (PaletteAction::Flashcards, "Flashcards", ""),
     (
+        PaletteAction::RecordAudio,
+        "Record audio, or stop recording",
+        "",
+    ),
+    (PaletteAction::AudioRecordings, "Audio recordings", ""),
+    (
         PaletteAction::FindInNotebook,
         "Find in notebook",
         "Cmd/Ctrl+F",
+    ),
+    (
+        PaletteAction::ScanPicture,
+        "Scan photo: straighten and clean",
+        "",
     ),
     (PaletteAction::ReadPageText, "Read text on this page", ""),
     (PaletteAction::ReadAllText, "Read text on all pages", ""),
@@ -932,6 +960,11 @@ const PALETTE_ACTIONS: &[(PaletteAction, &str, &str)] = &[
     (
         PaletteAction::ToggleFingerDrawing,
         "Toggle drawing with finger",
+        "",
+    ),
+    (
+        PaletteAction::ToggleGrowPage,
+        "Toggle growing page while writing",
         "",
     ),
     (PaletteAction::TogglePdfDark, "Toggle dark PDF pages", ""),
@@ -964,7 +997,10 @@ fn run_palette_action(app: &mut DrawCraftApp, action: PaletteAction) {
         PaletteAction::FitWidth => fit_width(app),
         PaletteAction::StudyTape => toggle_tape_mode(app),
         PaletteAction::Flashcards => app.view.study.flashcards_open = true,
+        PaletteAction::RecordAudio => crate::audio_ui::toggle_recording(app),
+        PaletteAction::AudioRecordings => app.view.audio.open = true,
         PaletteAction::FindInNotebook => open_find(app),
+        PaletteAction::ScanPicture => scan_picture(app),
         PaletteAction::ReadPageText => read_page_text(app),
         PaletteAction::ReadAllText => crate::text_reading::start(app),
         PaletteAction::StopReadingText => crate::text_reading::stop(app),
@@ -983,6 +1019,10 @@ fn run_palette_action(app: &mut DrawCraftApp, action: PaletteAction) {
             let v = !app.session.prefs.finger_drawing;
             run(app, "prefs.setStudy", json!({ "finger_drawing": v }));
         }
+        PaletteAction::ToggleGrowPage => {
+            let v = !app.session.prefs.grow_page;
+            run(app, "prefs.setStudy", json!({ "grow_page": v }));
+        }
         PaletteAction::TogglePdfDark => {
             let v = app.session.prefs.effective_pdf_filter() != PdfFilter::Dark;
             run(app, "prefs.setStudy", json!({ "pdf_dark_mode": v }));
@@ -995,7 +1035,15 @@ type PaletteRow = (PaletteAction, &'static str, &'static str);
 fn palette_rows(app: &DrawCraftApp) -> Vec<PaletteRow> {
     PALETTE_ACTIONS
         .iter()
-        .filter(|(_, label, _)| matches_query(label, &app.view.study.palette_query))
+        .filter(|(action, label, _)| {
+            // Recording entries only where the host can record.
+            let audio = matches!(
+                action,
+                PaletteAction::RecordAudio | PaletteAction::AudioRecordings
+            );
+            (!audio || crate::audio_ui::available(app))
+                && matches_query(label, &app.view.study.palette_query)
+        })
         .take(MAX_PALETTE_ROWS)
         .copied()
         .collect()
@@ -1282,6 +1330,7 @@ pub(crate) fn show_overlays(app: &mut DrawCraftApp, ctx: &egui::Context) {
     }
     poll_gestures(app);
     draw_storage_banner(app, ctx, &t);
+    crate::audio_ui::show(app, ctx, &t);
     if app.view.screen != crate::AppScreen::Editor {
         return;
     }
@@ -1294,6 +1343,7 @@ pub(crate) fn show_overlays(app: &mut DrawCraftApp, ctx: &egui::Context) {
     if app.view.study.palette_open {
         draw_palette(app, ctx, &t);
     }
+    crate::scan_review::show(app, ctx, &t);
 }
 
 #[cfg(test)]
@@ -1486,6 +1536,18 @@ mod ocr_tests {
         assert_eq!(started.borrow().len(), 2);
     }
 
+    #[test]
+    fn scanning_without_a_picture_says_what_to_do() {
+        let mut app = DrawCraftApp::new(Session::default(), PlatformHooks::default());
+        scan_picture(&mut app);
+        let status = app.view.study.status.clone().unwrap();
+        assert!(status.contains("Add a photo"), "{status}");
+        // The test picture is only 8 pixels wide.
+        let mut app = app_with_picture();
+        scan_picture(&mut app);
+        let status = app.view.study.status.clone().unwrap();
+        assert_eq!(status, "the picture is too small or damaged to scan");
+    }
     #[test]
     fn a_page_with_nothing_to_read_says_so() {
         let mut app = DrawCraftApp::new(Session::default(), PlatformHooks::default());

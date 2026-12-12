@@ -204,7 +204,8 @@ fn paint_cover_label_plate(
         );
         job.wrap.max_width = text_rect.width().max(8.0);
         job.wrap.max_rows = 2;
-        job.wrap.break_anywhere = true;
+        // Break between words; a single word longer than the plate still wraps.
+        job.wrap.break_anywhere = false;
         job.wrap.overflow_character = Some('…');
         let galley = p.ctx().fonts_mut(|f| f.layout_job(job));
         let text_y = (text_rect.center().y - galley.size().y * 0.5).max(text_rect.top());

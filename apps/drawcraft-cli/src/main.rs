@@ -8,6 +8,8 @@
     clippy::unreachable
 )]
 
+mod mcp;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -32,6 +34,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Subcommands {
+    /// Serve notebooks to an assistant over standard input and output (Model Context Protocol).
+    Mcp {
+        /// Folder the server may read libraries from.
+        #[arg(long)]
+        automation_read_root: PathBuf,
+        /// Folder the server may change libraries in; nothing can be changed without it.
+        #[arg(long)]
+        automation_write_root: Option<PathBuf>,
+    },
     /// Print all registered DrawCraft engine commands.
     Commands,
     /// Execute a JSON array of engine commands and render the final page to PNG.
@@ -408,6 +419,12 @@ fn print_commands() {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
+        Subcommands::Mcp {
+            automation_read_root,
+            automation_write_root,
+        } => mcp::Server::new(&automation_read_root, automation_write_root.as_deref()).and_then(
+            |mut server| server.serve(&mut std::io::stdin().lock(), &mut std::io::stdout().lock()),
+        ),
         Subcommands::Commands => {
             print_commands();
             Ok(())

@@ -34,7 +34,7 @@ Earlier file formats stay readable: `.scraft` / `.scraftpkg` (magics `SCFT` / `S
 
 | File | Credit | Licence | Details |
 |---|---|---|---|
-| `text-detection.onnx` (2,499,479 bytes), `text-recognition.onnx` (9,713,177 bytes) | Robert Knight, `ocrs` (<https://github.com/robertknight/ocrs>) | `CC-BY-SA-4.0`, unmodified; share-alike covers the weights only | Hashes, use and approval in [`docs/THIRD_PARTY_MODELS.md`](docs/THIRD_PARTY_MODELS.md). Loaded at run time, never linked or embedded. |
+| `text-detection.onnx` (2,518,158 bytes), `text-recognition.onnx` (9,713,787 bytes) | Robert Knight, `ocrs` (<https://huggingface.co/robertknight/ocrs>) | `CC-BY-SA-4.0`, renamed, contents unmodified; share-alike covers the weights only | Hashes, use and approval in [`docs/THIRD_PARTY_MODELS.md`](docs/THIRD_PARTY_MODELS.md). Loaded at run time, never linked or embedded. |
 
 ## Fonts
 

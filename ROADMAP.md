@@ -20,18 +20,23 @@ Installable offline PWA for iPadOS Safari, Android tablets and desktop browsers,
 
 ## v1.2.0 (shipped)
 - Search in notebook text and PDF pages; text recognition (OCR) for printed text in scanned pages and images; PDF export with editable ink annotations and with recognized text as invisible text; PDF reading filters (dark, OLED black, sepia, contrast, brightness).
-- Open from this release: model files for the public web build, iPad speed measurement of text recognition.
+- Open from this release: iPad speed measurement of text recognition.
 
-## Next (v1.3)
+## v1.3.0 (shipped)
+- Audio recording linked to the ink (web app, device-local), scanning a photo of a sheet, a page that can grow while writing, search over all notebooks on the sync server, MCP server in the CLI, recognition models on the public web app.
+- Open from this release: a search screen for the server search, recordings in notebook files and sync, checks on real hardware.
+
+## Next (v1.4)
 - Floating tool-options bar, lasso filters, eraser sub-modes, page-sidebar outline and bookmark tabs, scroll direction, toolbar customization.
 - Real hardware verification on iPad with Apple Pencil and Magic Keyboard.
+- Further candidates, compared with the current app: [`docs/PARITY_BACKLOG.md`](docs/PARITY_BACKLOG.md).
 
 ## Phase 2 - Self-hosted sync and native shells
 - Done: sync server `apps/drawcraft-server` (headless, accounts, account Trash, admin commands), three-way merge, live sync over long polling. The account UI already shipped with 1.0.
 - Open: native iPadOS / Android shells through `drawcraft-ffi`; storing sign-in tokens in the system keychain; byte-range transfer of large attachments.
 
 ## Phase 3 - Hybrid canvas and capture
-Infinite whiteboard mode, math tools, camera scanner with deskew and OCR.
+Infinite whiteboard mode (a page that grows right and down exists), math tools, a live camera scanner (scanning of photos exists).
 
 ## Phase 4 - Grounded AI
 Local-first AI research, MCP and agent integrations with strict read / write roots.

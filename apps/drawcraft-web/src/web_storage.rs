@@ -28,6 +28,8 @@ extern "C" {
 const LEGACY_LOCAL_STORAGE_KEY: &str = "drawcraft_workspace_v1";
 /// Text read from scanned pages and pictures, kept for the next visit.
 const RECOGNIZED_TEXT_KEY: &str = "drawcraft_recognized_text_v1";
+/// The list of audio recordings; the sound itself is kept by `audio_adapter.js`.
+const AUDIO_INDEX_KEY: &str = "drawcraft_audio_index_v1";
 
 fn js_error(value: &JsValue) -> StorageError {
     let read = |field: &str| {
@@ -49,16 +51,34 @@ fn number(value: &JsValue, field: &str) -> u64 {
 
 /// The recognized text of an earlier visit. Call after [`WebStorage::open_and_load`].
 pub async fn load_recognized_text() -> Option<String> {
-    let value = get(RECOGNIZED_TEXT_KEY).await.ok()?;
+    load_text(RECOGNIZED_TEXT_KEY).await
+}
+
+/// The list of recordings of an earlier visit.
+pub async fn load_audio_index() -> Option<String> {
+    load_text(AUDIO_INDEX_KEY).await
+}
+
+async fn load_text(key: &str) -> Option<String> {
+    let value = get(key).await.ok()?;
     if value.is_null() || value.is_undefined() {
         return None;
     }
     String::from_utf8(Uint8Array::new(&value).to_vec()).ok()
 }
 
-/// Returns a writer for the recognized text. Only one write runs at a time; of the texts that
-/// arrive meanwhile the newest is written next.
+/// Returns a writer for the recognized text.
 pub fn recognized_text_writer() -> impl FnMut(String) {
+    text_writer(RECOGNIZED_TEXT_KEY)
+}
+
+/// Returns a writer for the list of recordings.
+pub fn audio_index_writer() -> impl FnMut(String) {
+    text_writer(AUDIO_INDEX_KEY)
+}
+
+/// Only one write runs at a time; of the texts that arrive meanwhile the newest is written next.
+fn text_writer(key: &'static str) -> impl FnMut(String) {
     let next: Rc<RefCell<Option<String>>> = Rc::default();
     let writing = Rc::new(Cell::new(false));
     move |json| {
@@ -74,7 +94,7 @@ pub fn recognized_text_writer() -> impl FnMut(String) {
                     break;
                 };
                 // Without storage the text simply lasts until the page is closed.
-                let _ = put(RECOGNIZED_TEXT_KEY, &Uint8Array::from(json.as_bytes())).await;
+                let _ = put(key, &Uint8Array::from(json.as_bytes())).await;
             }
             writing.set(false);
         });

@@ -38,6 +38,11 @@ pub fn tab_label(title: &str) -> String {
 /// Entries of the overflow (`...`) menu, in display order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverflowItem {
+    Commands,
+    FindInNotebook,
+    Flashcards,
+    AudioRecordings,
+    FocusMode,
     AddPage,
     BookmarkPage,
     DuplicatePage,
@@ -48,6 +53,7 @@ pub enum OverflowItem {
     PdfDarkMode,
     LeftHanded,
     FingerDrawing,
+    GrowPage,
     Theme,
     ProfileSync,
     Settings,
@@ -63,6 +69,11 @@ pub fn overflow_label(item: OverflowItem, app: &DrawCraftApp) -> String {
     let p = &app.session.prefs;
     let on = |v: bool| if v { "on" } else { "off" };
     match item {
+        OverflowItem::Commands => "All commands".to_string(),
+        OverflowItem::FindInNotebook => "Find in notebook".to_string(),
+        OverflowItem::Flashcards => "Flashcards".to_string(),
+        OverflowItem::AudioRecordings => "Audio recordings".to_string(),
+        OverflowItem::FocusMode => "Focus mode".to_string(),
         OverflowItem::AddPage => "Add page".to_string(),
         OverflowItem::BookmarkPage => "Bookmark page".to_string(),
         OverflowItem::DuplicatePage => "Duplicate page".to_string(),
@@ -76,6 +87,7 @@ pub fn overflow_label(item: OverflowItem, app: &DrawCraftApp) -> String {
         ),
         OverflowItem::LeftHanded => format!("Left-handed layout ({})", on(p.left_handed)),
         OverflowItem::FingerDrawing => format!("Draw with finger ({})", on(p.finger_drawing)),
+        OverflowItem::GrowPage => format!("Grow page while writing ({})", on(p.grow_page)),
         OverflowItem::Theme => match p.theme {
             drawcraft_doc::UiTheme::Dark => "Switch to light studio".to_string(),
             drawcraft_doc::UiTheme::Light => "Switch to dark studio".to_string(),
@@ -85,7 +97,12 @@ pub fn overflow_label(item: OverflowItem, app: &DrawCraftApp) -> String {
     }
 }
 
-const OVERFLOW_ITEMS: [OverflowItem; 13] = [
+const OVERFLOW_ITEMS: [OverflowItem; 19] = [
+    OverflowItem::Commands,
+    OverflowItem::FindInNotebook,
+    OverflowItem::Flashcards,
+    OverflowItem::AudioRecordings,
+    OverflowItem::FocusMode,
     OverflowItem::AddPage,
     OverflowItem::BookmarkPage,
     OverflowItem::DuplicatePage,
@@ -96,6 +113,7 @@ const OVERFLOW_ITEMS: [OverflowItem; 13] = [
     OverflowItem::PdfDarkMode,
     OverflowItem::LeftHanded,
     OverflowItem::FingerDrawing,
+    OverflowItem::GrowPage,
     OverflowItem::Theme,
     OverflowItem::ProfileSync,
     OverflowItem::Settings,
@@ -107,7 +125,13 @@ fn run(app: &mut DrawCraftApp, id: &str, params: serde_json::Value) {
 
 /// Executes an overflow entry through the engine (or toggles the matching drawer).
 pub(crate) fn run_overflow(app: &mut DrawCraftApp, item: OverflowItem) {
+    use crate::study_ui::{StudyShortcut, execute_shortcut};
     match item {
+        OverflowItem::Commands => execute_shortcut(app, StudyShortcut::CommandPalette),
+        OverflowItem::FindInNotebook => execute_shortcut(app, StudyShortcut::FindInNotebook),
+        OverflowItem::Flashcards => app.view.study.flashcards_open = true,
+        OverflowItem::AudioRecordings => app.view.audio.open = true,
+        OverflowItem::FocusMode => app.view.study.focus_mode = true,
         OverflowItem::AddPage => {
             crate::canvas::commit_pending_text(app);
             run(app, "page.add", json!({}));
@@ -143,6 +167,10 @@ pub(crate) fn run_overflow(app: &mut DrawCraftApp, item: OverflowItem) {
         OverflowItem::FingerDrawing => {
             let v = !app.session.prefs.finger_drawing;
             run(app, "prefs.setStudy", json!({ "finger_drawing": v }));
+        }
+        OverflowItem::GrowPage => {
+            let v = !app.session.prefs.grow_page;
+            run(app, "prefs.setStudy", json!({ "grow_page": v }));
         }
         OverflowItem::Theme => {
             let next = match app.session.prefs.theme {
@@ -249,7 +277,9 @@ pub(crate) fn show(app: &mut DrawCraftApp, ui: &mut egui::Ui) -> Rect {
 }
 
 fn draw_left(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    if compact_icon_button(ui, Icon::Library, Some("Library"), false, true, t)
+    let narrow = app.view.narrow_layout;
+    let library = (!narrow).then_some("Library");
+    if compact_icon_button(ui, Icon::Library, library, false, true, t)
         .on_hover_text("Library (H)")
         .clicked()
     {
@@ -259,7 +289,8 @@ fn draw_left(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     if nav_button(ui, Icon::GridView, pages, "Pages (P)", t).clicked() {
         app.view.pages_sidebar_open = !pages;
     }
-    if nav_button(ui, Icon::Search, false, "Find in notebook (Cmd/Ctrl+F)", t).clicked() {
+    if !narrow && nav_button(ui, Icon::Search, false, "Find in notebook (Cmd/Ctrl+F)", t).clicked()
+    {
         crate::study_ui::execute_shortcut(app, crate::study_ui::StudyShortcut::FindInNotebook);
     }
 }
@@ -285,7 +316,11 @@ fn draw_tabs(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     egui::ScrollArea::horizontal()
         .id_salt("drawcraft_nav_tabs")
         .auto_shrink([true, false])
-        .max_width((ui.available_width() - 330.0).max(120.0))
+        .max_width(if app.view.narrow_layout {
+            (ui.available_width() - 150.0).max(TAB_MIN_WIDTH)
+        } else {
+            (ui.available_width() - 330.0).max(120.0)
+        })
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -314,21 +349,10 @@ fn draw_right(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         draw_overflow(app, ui, t);
-        let focus = app.view.study.focus_mode;
-        if nav_button(
-            ui,
-            Icon::FitPage,
-            focus,
-            "Focus mode: hide everything but the page",
-            t,
-        )
-        .clicked()
-        {
-            app.view.study.focus_mode = !focus;
-        }
-        let cards = app.view.study.flashcards_open;
-        if nav_button(ui, Icon::Flashcards, cards, "Flashcards", t).clicked() {
-            app.view.study.flashcards_open = !cards;
+        // On narrow screens these live in the "..." menu.
+        let narrow = app.view.narrow_layout;
+        if !narrow {
+            draw_view_toggles(app, ui, t);
         }
         let export_open = app.view.active_modal == Some(crate::modal::ActiveModal::Export);
         if nav_button(ui, Icon::Export, export_open, "Share and export", t).clicked() {
@@ -338,8 +362,23 @@ fn draw_right(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                 crate::modal::open(app, crate::modal::ActiveModal::Export);
             }
         }
-        crate::study_ui::draw_save_status(app, ui, t);
+        if !narrow {
+            crate::study_ui::draw_save_status(app, ui, t);
+        }
     });
+}
+
+/// Focus mode and flashcard buttons, right to left.
+fn draw_view_toggles(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let focus = app.view.study.focus_mode;
+    let tip = "Focus mode: hide everything but the page";
+    if nav_button(ui, Icon::FitPage, focus, tip, t).clicked() {
+        app.view.study.focus_mode = !focus;
+    }
+    let cards = app.view.study.flashcards_open;
+    if nav_button(ui, Icon::Flashcards, cards, "Flashcards", t).clicked() {
+        app.view.study.flashcards_open = !cards;
+    }
 }
 
 fn draw_overflow(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
@@ -370,7 +409,13 @@ fn draw_overflow(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                         .max_height(max_h)
                         .show(ui, |ui| {
                             for item in OVERFLOW_ITEMS {
-                                if matches!(item, OverflowItem::PdfDarkMode) {
+                                if item == OverflowItem::AudioRecordings
+                                    && !crate::audio_ui::available(app)
+                                {
+                                    continue;
+                                }
+                                if matches!(item, OverflowItem::AddPage | OverflowItem::PdfDarkMode)
+                                {
                                     let (sep, _) = ui.allocate_exact_size(
                                         vec2(ui.available_width(), 9.0),
                                         Sense::hover(),
@@ -422,6 +467,17 @@ fn draw_overflow(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn menu_entries_reach_the_features_that_have_keyboard_shortcuts() {
+        let mut app = DrawCraftApp::default();
+        run_overflow(&mut app, OverflowItem::Commands);
+        assert!(app.view.study.palette_open);
+        run_overflow(&mut app, OverflowItem::Flashcards);
+        assert!(app.view.study.flashcards_open);
+        run_overflow(&mut app, OverflowItem::FocusMode);
+        assert!(app.view.study.focus_mode);
+    }
+
     #[test]
     fn page_actions_in_the_overflow_menu_duplicate_rotate_bookmark_and_delete() {
         let mut app = DrawCraftApp::default();

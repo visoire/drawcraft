@@ -5,8 +5,8 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::{Query, State};
 use drawcraft_sync_protocol::{
-    FEATURE_ACCOUNT_TRASH, FEATURE_MERGE_V1, FEATURE_PRUNE_TO_LOCAL, FEATURE_SYNC_WAIT,
-    HASH_SCHEME, LocalDiscoveryReport, LocalDiscoverySummary, PROTOCOL_VERSION,
+    FEATURE_ACCOUNT_TRASH, FEATURE_MERGE_V1, FEATURE_PRUNE_TO_LOCAL, FEATURE_SEARCH,
+    FEATURE_SYNC_WAIT, HASH_SCHEME, LocalDiscoveryReport, LocalDiscoverySummary, PROTOCOL_VERSION,
     PruneToLocalRequest, PruneToLocalResponse, SERVICE_NAME, ServerInfoResponse, SyncPullResponse,
     SyncPushRequest, SyncPushResponse, SyncWaitResponse, clamp_wait_timeout_ms,
 };
@@ -22,6 +22,7 @@ pub const SERVER_FEATURES: &[&str] = &[
     FEATURE_ACCOUNT_TRASH,
     // Clients three-way merge concurrent edits (the server keeps last-accepted-wins).
     FEATURE_MERGE_V1,
+    FEATURE_SEARCH,
 ];
 
 pub async fn health(State(state): State<AppState>) -> Json<ServerInfoResponse> {

@@ -2,16 +2,18 @@
  *
  * - Navigation and the WebAssembly bundle: network first, cached copy when offline, so the
  *   JS glue and the .wasm file are always from the same build while online.
- * - Icons, manifest and the storage adapter: cache first.
+ * - Icons and manifest: cache first. The two adapter scripts are network first, so they always
+ *   match the WebAssembly they talk to.
  * - Never intercepts cross-origin requests (sync servers keep their own credentials).
  * Bump CACHE_VERSION on every release so old caches are removed.
  */
-const CACHE_VERSION = 'drawcraft-shell-v4';
+const CACHE_VERSION = 'drawcraft-shell-v5';
 const PRECACHE = [
   './',
   'index.html',
   'manifest.webmanifest',
   'storage_adapter.js',
+  'audio_adapter.js',
   'icons/icon-192.png',
   'icons/icon-512.png',
   'icons/icon-maskable-512.png',
@@ -38,8 +40,8 @@ self.addEventListener('activate', (event) => {
 });
 
 function isStaticAsset(url) {
-  // The recognition models are 12 MB of data that never changes under the same name: cache first.
-  return /\/icons\/|\/models\/ocr\/|\/manifest\.webmanifest$|\/storage_adapter\.js$/.test(url.pathname);
+  // The recognition models are 12 MB of data that changes only with a release, which also changes CACHE_VERSION: cache first.
+  return /\/icons\/|\/models\/ocr\/|\/manifest\.webmanifest$/.test(url.pathname);
 }
 
 self.addEventListener('fetch', (event) => {

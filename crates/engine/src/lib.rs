@@ -10,10 +10,13 @@
     clippy::unreachable
 )]
 
+pub mod audio;
 pub mod commands;
+mod grow;
 pub mod library;
 pub mod ocr;
 pub mod ocr_store;
+mod scan;
 pub mod search;
 pub mod stickers;
 pub mod study;
@@ -30,7 +33,7 @@ pub use drawcraft_compose::{
 pub use drawcraft_format::looks_like_package_bytes;
 /// Tiered storage model (hot LRU, byte caps, revision-bound flush) for UI shells.
 pub use drawcraft_storage as storage;
-pub use library::{TrashedNotebook, default_library_dir};
+pub use library::{TrashedNotebook, default_library_dir, is_library_dir};
 pub use sync_state::{
     AuthWorkspaceMode, ForgetAccountOutcome, LocalMigrationSummary, LocalNotebookEntry,
 };
@@ -170,6 +173,7 @@ pub struct Session {
     pub(crate) sync: sync_state::SessionSyncState,
     pub(crate) search: search::SearchCache,
     pub(crate) ocr: ocr::OcrState,
+    pub(crate) audio: audio::AudioState,
 }
 
 impl Default for Session {
@@ -217,6 +221,7 @@ impl Session {
             sync: sync_state::SessionSyncState::default(),
             search: search::SearchCache::default(),
             ocr: ocr::OcrState::default(),
+            audio: audio::AudioState::default(),
         };
         session.apply_pen_size_preferences();
         session
@@ -604,6 +609,12 @@ impl Session {
             next.created_at_ms = now;
         }
         next.updated_at_ms = now.max(next.updated_at_ms);
+        if self.prefs.grow_page
+            && let Some(stroke) = next.strokes.last()
+        {
+            let bounds = stroke.bounds;
+            grow::grow_for(&mut next, bounds.x + bounds.w, bounds.y + bounds.h);
+        }
         next.sync_active_to_pages();
         self.history.record("Draw Stroke", before);
         self.doc = Arc::new(next);
