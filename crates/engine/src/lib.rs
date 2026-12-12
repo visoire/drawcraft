@@ -13,6 +13,7 @@
 pub mod commands;
 pub mod library;
 pub mod ocr;
+pub mod ocr_store;
 pub mod search;
 pub mod stickers;
 pub mod study;

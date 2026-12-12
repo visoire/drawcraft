@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::commands::{invalid, parse_params};
 use crate::ocr::{OcrSource, cached_text, sources_of};
+
 use crate::{EngineError, Session};
 
 /// Longest accepted query, in characters.
@@ -338,6 +339,7 @@ pub(crate) fn cmd_search_notebook(
     params: &Value,
 ) -> Result<Value, EngineError> {
     let p: SearchParams = parse_params(id, params)?;
+    session.restore_recognized_text();
     if p.query.chars().count() > MAX_QUERY_CHARS {
         return Err(invalid(
             id,

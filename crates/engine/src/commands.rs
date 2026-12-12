@@ -5274,12 +5274,13 @@ impl Session {
     /// Builds a PDF of the 0-based `ordered` pages. With `recognized_text`, text read from
     /// scanned pages and pictures (see `ocr.recognizePage`) is written as invisible text.
     pub(crate) fn build_pdf_export(
-        &self,
+        &mut self,
         ordered: &[usize],
         mode: PdfInkMode,
         recognized_text: bool,
     ) -> drawcraft_compose::PdfExport {
         let runs = if recognized_text {
+            self.restore_recognized_text();
             self.recognized_text_runs(ordered)
         } else {
             std::collections::HashMap::new()
@@ -5673,7 +5674,7 @@ fn export_split(
     p: &SaveOrExportParams,
     pages: &[usize],
     format: &str,
-    render: impl Fn(&Session, usize) -> Result<Vec<u8>, EngineError>,
+    render: impl Fn(&mut Session, usize) -> Result<Vec<u8>, EngineError>,
 ) -> Result<Value, EngineError> {
     let page_count = session.doc.page_count().max(1);
     let mut files = Vec::with_capacity(pages.len());

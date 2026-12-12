@@ -60,6 +60,7 @@ mod web {
         // Durable storage first (OPFS, else IndexedDB): the saved workspace must be loaded before the
         // session opens. A missing backend only disables saving; the app still starts.
         let (storage, cached) = web_storage::WebStorage::open_and_load().await;
+        let recognized_text = web_storage::load_recognized_text().await;
         web_keyboard::install();
         let touch_device = web_sys::window().is_some_and(|w| w.navigator().max_touch_points() > 0);
 
@@ -70,7 +71,10 @@ mod web {
                 canvas,
                 web_options,
                 Box::new(move |cc| {
-                    let session = Session::open_web_cache(cached.as_deref());
+                    let mut session = Session::open_web_cache(cached.as_deref());
+                    if let Some(json) = &recognized_text {
+                        session.load_recognized_text(json);
+                    }
                     let file_events: web_files::SharedFileEvents = Arc::new(Mutex::new(Vec::new()));
                     let ctx_slot: web_files::SharedEguiCtx =
                         Arc::new(Mutex::new(Some(cc.egui_ctx.clone())));
@@ -165,6 +169,7 @@ mod web {
                             ocr_start.start(id, rgba, width, height);
                         })),
                         ocr_poll: Some(Box::new(move || ocr_poll.drain())),
+                        save_recognized_text: Some(Box::new(web_storage::recognized_text_writer())),
                         open_dropped_file: Some(Box::new(move |file| {
                             web_files::handle_dropped_file(
                                 file,

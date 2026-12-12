@@ -314,6 +314,27 @@ pub(crate) fn show(app: &mut DrawCraftApp, ctx: &egui::Context, avail: egui::Rec
     }
 }
 
+/// How often the text is written out while pages are still being read.
+const SAVE_EVERY_S: f64 = 30.0;
+
+/// Hands new recognized text to the host, which keeps it for the next start. During a long run it
+/// does so only now and then; `force` writes out whatever is new.
+pub(crate) fn persist(app: &mut DrawCraftApp, now_s: f64, force: bool) {
+    let revision = app.session.recognized_text_revision();
+    let (saved, saved_at) = app.view.text_saved;
+    if revision == saved {
+        return;
+    }
+    let busy = app.view.reading.is_running() || app.view.ocr_pending.is_some();
+    if busy && !force && now_s - saved_at < SAVE_EVERY_S {
+        return;
+    }
+    if let Some(save) = app.hooks.save_recognized_text.as_mut() {
+        save(app.session.recognized_text_json());
+        app.view.text_saved = (revision, now_s);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,8 +367,9 @@ mod tests {
         )
     }
 
-    fn picture() -> Arc<PageImage> {
-        let rgba = vec![255u8; 8 * 8 * 4];
+    /// Pictures with different content: the same content is only read once.
+    fn picture(shade: u8) -> Arc<PageImage> {
+        let rgba = vec![shade; 8 * 8 * 4];
         let png = drawcraft_raster::png_encode(8, 8, &rgba).unwrap();
         Arc::new(PageImage {
             width: 80.0,
@@ -362,11 +384,11 @@ mod tests {
     /// Three pages: the first and the last have a picture, the middle one is empty.
     fn app_with_pages(hooks: PlatformHooks) -> DrawCraftApp {
         let mut doc = Document::default();
-        doc.images.push(picture());
+        doc.images.push(picture(255));
         doc.sync_active_to_pages();
         doc.add_page(None, None);
         doc.add_page(None, None);
-        doc.images.push(picture());
+        doc.images.push(picture(200));
         doc.sync_active_to_pages();
         let mut app = DrawCraftApp::new(Session::new(doc), hooks);
         app.view.screen = AppScreen::Editor;
@@ -377,6 +399,27 @@ mod tests {
         for _ in 0..n {
             advance(app, ctx);
         }
+    }
+
+    #[test]
+    fn new_text_is_handed_to_the_host_once() {
+        let written = Rc::new(RefCell::new(Vec::<String>::new()));
+        let sink = Rc::clone(&written);
+        let mut app = app_with_pages(PlatformHooks {
+            save_recognized_text: Some(Box::new(move |json| sink.borrow_mut().push(json))),
+            ..PlatformHooks::default()
+        });
+        app.session.set_recognizer(Some(Arc::new(OneLine)));
+        persist(&mut app, 1.0, false);
+        assert!(written.borrow().is_empty(), "nothing was read yet");
+
+        app.session
+            .execute("ocr.recognizePage", &json!({"page": 0}))
+            .unwrap();
+        persist(&mut app, 2.0, false);
+        persist(&mut app, 3.0, false);
+        assert_eq!(written.borrow().len(), 1);
+        assert!(written.borrow()[0].contains("word"));
     }
 
     #[test]

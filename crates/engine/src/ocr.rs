@@ -1,16 +1,16 @@
 //! Text recognition of scanned pages and pictures: the commands `ocr.status` and
 //! `ocr.recognizePage`, and the session cache that `search.notebook` reads.
 //!
-//! Recognized text is derived data. It lives in the session only: it is never written to the
-//! notebook, never synchronised and never changes the notebook hash. Searching never starts a
-//! recognition; the user (or the host) asks for each page explicitly, because one page takes
-//! seconds.
+//! Recognized text is derived data: it is never written to the notebook, never synchronised and
+//! never changes the notebook hash. A host may keep it on this device (see `ocr_store`). Searching
+//! never starts a recognition; the user (or the host) asks for each page explicitly, because one
+//! page takes seconds.
 
 use std::io::Cursor;
 use std::sync::Arc;
 
 use drawcraft_compose::render_pdf_page_rgba;
-use drawcraft_doc::{NotebookPage, PageImage};
+use drawcraft_doc::{Document, NotebookPage, PageImage};
 use drawcraft_ocr::{
     DETECTION_MODEL, MAX_OCR_IMAGE_PIXELS, OcrError, OcrPage, RECOGNITION_MODEL, Recognizer,
     TARGET_LONG_EDGE,
@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::commands::{invalid, parse_params};
+use crate::ocr_store::{ContentDigest, TextStore};
 use crate::{EngineError, Session};
 
 /// Pages of recognized text kept in the session: enough to read a whole long notebook.
@@ -64,6 +65,18 @@ struct OcrEntry {
 pub struct OcrState {
     recognizer: Option<Arc<dyn Recognizer>>,
     entries: Vec<OcrEntry>,
+    /// The same text keyed by content, which the host can keep across restarts.
+    store: TextStore,
+}
+
+impl OcrKey {
+    /// The bytes that were read and, for a PDF, which page of them.
+    fn content(&self) -> (&Arc<Vec<u8>>, Option<usize>) {
+        match self {
+            Self::Backdrop { pdf, page } => (pdf, Some(*page)),
+            Self::Image { png } => (png, None),
+        }
+    }
 }
 
 impl OcrState {
@@ -83,7 +96,15 @@ impl OcrState {
             .map(|e| &e.page)
     }
 
+    /// Stores a fresh result.
     fn insert(&mut self, key: OcrKey, page: Arc<OcrPage>) {
+        let (bytes, pdf_page) = key.content();
+        let digest = self.store.digest(bytes);
+        self.store.put(digest, pdf_page, Arc::clone(&page));
+        self.cache(key, page);
+    }
+
+    fn cache(&mut self, key: OcrKey, page: Arc<OcrPage>) {
         self.entries.retain(|e| !e.key.same(&key));
         if self.entries.len() >= OCR_CACHE_PAGES {
             self.entries.remove(0);
@@ -150,6 +171,7 @@ impl Session {
     /// # Errors
     /// A plain-English reason when the page has nothing to read or cannot be drawn.
     pub fn ocr_prepare(&mut self, page: usize) -> Result<OcrPrepared, String> {
+        self.restore_recognized_text();
         let pages = self.doc.resolved_pages();
         let page_data = pages
             .get(page)
@@ -183,6 +205,82 @@ impl Session {
 }
 
 impl Session {
+    /// Grows whenever recognized text was added or removed; a host writes it out then.
+    #[must_use]
+    pub fn recognized_text_revision(&self) -> u64 {
+        self.ocr.store.revision()
+    }
+
+    /// Recognized text in the form that [`Session::load_recognized_text`] reads back.
+    #[must_use]
+    pub fn recognized_text_json(&self) -> String {
+        self.ocr.store.to_json()
+    }
+
+    /// Takes over text stored by an earlier session and returns the number of pages. Damaged,
+    /// oversized or foreign data is ignored.
+    pub fn load_recognized_text(&mut self, json: &str) -> usize {
+        self.ocr.store.load_json(json)
+    }
+
+    /// Attaches stored text to the pages of the open notebook whose content it was read from.
+    pub(crate) fn restore_recognized_text(&mut self) {
+        if self.ocr.store.is_empty() {
+            return;
+        }
+        let mut missing = Vec::new();
+        for page in self.doc.resolved_pages().iter() {
+            for source in sources_of(page) {
+                if let Some(key) = key_for(self, page, source)
+                    && self.ocr.peek(&key).is_none()
+                {
+                    missing.push(key);
+                }
+            }
+        }
+        for key in missing {
+            let (bytes, pdf_page) = key.content();
+            let digest = self.ocr.store.digest(bytes);
+            if let Some(text) = self.ocr.store.get(&digest, pdf_page) {
+                self.ocr.cache(key, text);
+            }
+        }
+    }
+
+    /// Removes the stored text of notebooks that were deleted for good, unless a remaining one
+    /// has the same PDF or picture.
+    pub(crate) fn forget_recognized_text(&mut self, removed: &[Arc<Document>]) {
+        if self.ocr.store.is_empty() || removed.is_empty() {
+            return;
+        }
+        let kept: Vec<Arc<Document>> = std::iter::once(&self.doc)
+            .chain(&self.notebooks)
+            .chain(self.trashed_notebooks.iter().map(|t| &t.doc))
+            .cloned()
+            .collect();
+        let kept = self.content_digests(&kept);
+        let mut gone = self.content_digests(removed);
+        gone.retain(|digest| !kept.contains(digest));
+        self.ocr.store.forget(&gone);
+        self.ocr.entries.clear();
+    }
+
+    /// Digests of every PDF and picture in these notebooks.
+    fn content_digests(&mut self, docs: &[Arc<Document>]) -> Vec<ContentDigest> {
+        let mut out = Vec::new();
+        for doc in docs {
+            for pdf in &doc.pdf_documents {
+                out.push(self.ocr.store.digest(&pdf.bytes));
+            }
+            for page in doc.resolved_pages().iter() {
+                for image in &page.images {
+                    out.push(self.ocr.store.digest(&image.png_bytes));
+                }
+            }
+        }
+        out
+    }
+
     /// Text recognized on the given 0-based pages, as invisible-text runs in page pixels. Pages
     /// and pictures that were not read, and rotated ones, give nothing.
     pub(crate) fn recognized_text_runs(
@@ -409,6 +507,7 @@ pub(crate) fn cmd_ocr_recognize_page(
     params: &Value,
 ) -> Result<Value, EngineError> {
     let p: RecognizeParams = parse_params(id, params)?;
+    session.restore_recognized_text();
     let pages = session.doc.resolved_pages();
     let page_index = p.page as usize;
     let page = pages
@@ -837,5 +936,61 @@ mod tests {
         let v = run(&mut s, json!({"page": 0})).unwrap();
         assert_eq!(v["source"], "backdrop");
         assert_eq!(v["lines"], 1);
+    }
+
+    #[test]
+    fn recognized_text_survives_a_restart_and_follows_the_content() {
+        let mut first = session_with_picture();
+        first.set_recognizer(Some(fake(false)));
+        assert_eq!(first.recognized_text_revision(), 0);
+        first
+            .execute("ocr.recognizePage", &json!({"page": 0}))
+            .unwrap();
+        assert!(first.recognized_text_revision() > 0);
+        let stored = first.recognized_text_json();
+
+        // A new session with its own copy of the same picture and no recognizer at all.
+        let mut second = session_with_picture();
+        assert_eq!(second.load_recognized_text(&stored), 1);
+        assert_eq!(
+            second.recognized_text_revision(),
+            0,
+            "loading is not a change"
+        );
+        let found = second
+            .execute("search.notebook", &json!({"query": "zelle"}))
+            .unwrap();
+        assert_eq!(found["hits"].as_array().unwrap().len(), 1, "{found}");
+    }
+    #[test]
+    fn stored_text_that_is_damaged_or_foreign_is_ignored() {
+        let mut s = session_with_picture();
+        for bad in [
+            "",
+            "not json",
+            r#"{"version":2,"pages":[]}"#,
+            r#"{"version":1,"pages":[{"sha256":"zz","width":1,"height":1,"lines":[]}]}"#,
+        ] {
+            assert_eq!(s.load_recognized_text(bad), 0, "{bad}");
+        }
+    }
+
+    #[test]
+    fn deleting_a_notebook_for_good_drops_its_stored_text() {
+        let mut s = session_with_picture();
+        s.set_recognizer(Some(fake(false)));
+        s.execute("ocr.recognizePage", &json!({"page": 0})).unwrap();
+        let read = Arc::clone(&s.doc);
+        let before = s.recognized_text_revision();
+
+        // Still part of the open notebook: kept.
+        s.forget_recognized_text(std::slice::from_ref(&read));
+        assert_eq!(s.recognized_text_revision(), before);
+
+        s.doc = Arc::new(Document::default());
+        s.notebooks = vec![Arc::clone(&s.doc)];
+        s.forget_recognized_text(&[read]);
+        assert!(s.recognized_text_revision() > before);
+        assert!(s.recognized_text_json().contains("\"pages\":[]"));
     }
 }

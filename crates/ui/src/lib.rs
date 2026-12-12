@@ -239,6 +239,8 @@ pub struct ViewState {
     pub ocr_next_id: u64,
     /// The text recognition notice and the run over all pages.
     pub reading: text_reading::TextReading,
+    /// Recognized-text revision last handed to the host, and when.
+    pub text_saved: (u64, f64),
     pub screen: AppScreen,
     pub profile_return_screen: AppScreen,
     pub library_search: String,
@@ -454,6 +456,7 @@ impl Default for ViewState {
             search: search_bar::SearchBarState::default(),
             ocr_pending: None,
             reading: text_reading::TextReading::default(),
+            text_saved: (0, 0.0),
             ocr_next_id: 1,
             screen: AppScreen::Home,
             profile_return_screen: AppScreen::Home,
@@ -784,6 +787,8 @@ pub struct OcrDone {
 pub type OcrStartFn = Box<dyn FnMut(u64, Vec<u8>, u32, u32)>;
 /// Drains finished text recognition jobs.
 pub type OcrPollFn = Box<dyn FnMut() -> Vec<OcrDone>>;
+/// Writes recognized text to the device; the host hands it back to the session at start.
+pub type SaveTextFn = Box<dyn FnMut(String)>;
 
 /// A text recognition job that was started and has not finished.
 #[derive(Clone, Debug)]
@@ -867,6 +872,7 @@ pub struct PlatformHooks {
     /// session) text recognition is not available.
     pub ocr_start: Option<OcrStartFn>,
     pub ocr_poll: Option<OcrPollFn>,
+    pub save_recognized_text: Option<SaveTextFn>,
     pub open_dropped_file: Option<OpenDroppedFileFn>,
     pub save_web_cache: Option<SaveWebCacheFn>,
     pub storage_status: Option<StorageStatusFn>,
@@ -2185,6 +2191,7 @@ impl DrawCraftApp {
             worker.shutdown(&mut self.session);
         }
         let _ = self.session.save_library();
+        text_reading::persist(self, 0.0, true);
     }
 
     fn pump_background_autosave(&mut self, now_s: f64) {
@@ -2370,6 +2377,8 @@ impl DrawCraftApp {
         self.poll_async_file_events_and_drops(&ctx);
         self.poll_ocr_results();
         text_reading::advance(self, &ctx);
+        let now_s = ctx.input(|i| i.time);
+        text_reading::persist(self, now_s, false);
         if self.view.ocr_pending.is_some() {
             // The result arrives from another thread, which does not wake the window.
             ctx.request_repaint_after(std::time::Duration::from_millis(200));

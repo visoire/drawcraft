@@ -55,6 +55,27 @@ pub fn load_recognizer(folder: &Path) -> Option<Arc<dyn Recognizer>> {
     }
 }
 
+/// File in the library folder that keeps recognized text for the next start.
+pub const TEXT_FILE: &str = "recognized-text.json";
+
+/// The stored text, unless there is none or the file is implausibly large.
+pub fn read_text_file(path: &Path) -> Option<String> {
+    let size = std::fs::metadata(path).ok()?.len();
+    if size > drawcraft_engine::ocr_store::MAX_STORED_TEXT_BYTES as u64 {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+/// Replaces the file in one step, so that a crash leaves the old or the new text.
+pub fn write_text_file(path: &Path, json: &str) {
+    let temp = path.with_extension("json.tmp");
+    let written = std::fs::write(&temp, json).and_then(|()| std::fs::rename(&temp, path));
+    if let Err(err) = written {
+        log::warn!("recognized text was not saved: {err}");
+    }
+}
+
 /// Runs `recognizer` on its own thread and returns the hooks that hand it pictures and collect the
 /// results. `None` when the thread cannot be started; pages are then read on the window thread.
 pub fn worker_hooks(recognizer: Arc<dyn Recognizer>) -> Option<(OcrStartFn, OcrPollFn)> {
@@ -125,6 +146,17 @@ mod tests {
                 Vec::new(),
             ))
         }
+    }
+
+    #[test]
+    fn the_text_file_is_written_and_read_back() {
+        let dir = temp_folder("text");
+        let path = dir.join(TEXT_FILE);
+        assert_eq!(read_text_file(&path), None);
+        write_text_file(&path, "one");
+        write_text_file(&path, "two");
+        assert_eq!(read_text_file(&path).as_deref(), Some("two"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

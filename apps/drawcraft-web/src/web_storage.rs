@@ -26,6 +26,8 @@ extern "C" {
 }
 
 const LEGACY_LOCAL_STORAGE_KEY: &str = "drawcraft_workspace_v1";
+/// Text read from scanned pages and pictures, kept for the next visit.
+const RECOGNIZED_TEXT_KEY: &str = "drawcraft_recognized_text_v1";
 
 fn js_error(value: &JsValue) -> StorageError {
     let read = |field: &str| {
@@ -43,6 +45,40 @@ fn number(value: &JsValue, field: &str) -> u64 {
         .and_then(|v| v.as_f64())
         .filter(|n| n.is_finite() && *n >= 0.0)
         .map_or(0, |n| n as u64)
+}
+
+/// The recognized text of an earlier visit. Call after [`WebStorage::open_and_load`].
+pub async fn load_recognized_text() -> Option<String> {
+    let value = get(RECOGNIZED_TEXT_KEY).await.ok()?;
+    if value.is_null() || value.is_undefined() {
+        return None;
+    }
+    String::from_utf8(Uint8Array::new(&value).to_vec()).ok()
+}
+
+/// Returns a writer for the recognized text. Only one write runs at a time; of the texts that
+/// arrive meanwhile the newest is written next.
+pub fn recognized_text_writer() -> impl FnMut(String) {
+    let next: Rc<RefCell<Option<String>>> = Rc::default();
+    let writing = Rc::new(Cell::new(false));
+    move |json| {
+        *next.borrow_mut() = Some(json);
+        if writing.replace(true) {
+            return;
+        }
+        let next = Rc::clone(&next);
+        let writing = Rc::clone(&writing);
+        spawn_local(async move {
+            loop {
+                let Some(json) = next.borrow_mut().take() else {
+                    break;
+                };
+                // Without storage the text simply lasts until the page is closed.
+                let _ = put(RECOGNIZED_TEXT_KEY, &Uint8Array::from(json.as_bytes())).await;
+            }
+            writing.set(false);
+        });
+    }
 }
 
 /// Shared handle used by the UI hooks and the flush loop.

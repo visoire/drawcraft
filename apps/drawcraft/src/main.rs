@@ -292,6 +292,15 @@ fn main() -> eframe::Result {
         Some(dir) => Session::open_desktop_library(dir),
         None => Session::default(),
     };
+    // Text read in an earlier session is searchable even without the model files.
+    if let Some(path) = library_dir.as_ref().map(|d| d.join(ocr_models::TEXT_FILE)) {
+        if let Some(json) = ocr_models::read_text_file(&path) {
+            session.load_recognized_text(&json);
+        }
+        hooks.save_recognized_text = Some(Box::new(move |json| {
+            ocr_models::write_text_file(&path, &json);
+        }));
+    }
     if let Some(recognizer) = ocr_models::model_folder(library_dir.as_deref())
         .and_then(|folder| ocr_models::load_recognizer(&folder))
     {
