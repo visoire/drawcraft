@@ -7,8 +7,8 @@ use std::sync::Arc;
 use drawcraft_color::Color;
 use drawcraft_compose::svg;
 use drawcraft_compose::{
-    PdfDocumentSummary, PdfError, PdfPageRenderer, RenderedPdfPage, export_notebook_pdf,
-    export_notebook_pdf_pages, inspect_pdf, render_document, render_document_svg,
+    PdfDocumentSummary, PdfError, PdfInkMode, PdfPageRenderer, RenderedPdfPage,
+    export_notebook_pdf_pages_full, inspect_pdf, render_document, render_document_svg,
     render_pdf_page_rgba, with_pdf_renderer,
 };
 use drawcraft_doc::{
@@ -246,7 +246,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "export.pdf",
         label: "Export Notebook (PDF)",
-        description: "Export every notebook page, including text and shapes, to a multi-page PDF",
+        description: "Export notebook pages, including text and shapes, to a multi-page PDF; pdf_mode annotations writes strokes as editable PDF ink annotations; text read with ocr.recognizePage is added as invisible text unless recognized_text is false",
     },
     CommandSpec {
         id: "stroke.draw",
@@ -509,6 +509,21 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Delete a sticker folder; its stickers move up a level unless they are deleted too",
     },
     CommandSpec {
+        id: "search.notebook",
+        label: "Search Notebook",
+        description: "Find text in text boxes, PDF pages, recognized text and flashcards, a few pages per call; read-only",
+    },
+    CommandSpec {
+        id: "ocr.status",
+        label: "Text Recognition Status",
+        description: "Report whether text recognition is available on this device and which model files it needs; read-only",
+    },
+    CommandSpec {
+        id: "ocr.recognizePage",
+        label: "Recognize Page Text",
+        description: "Read the printed text of a scanned page or picture so that notebook search finds it; derived data, not saved in the notebook",
+    },
+    CommandSpec {
         id: "element.exportPack",
         label: "Export Sticker Pack",
         description: "Write user stickers and their folders to a .dcraftstickers file",
@@ -636,7 +651,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "prefs.setStudy",
         label: "Set Study Preferences",
-        description: "Set left-handed layout, Pencil-only vs finger drawing, and PDF dark reading",
+        description: "Set left-handed layout, Pencil-only vs finger drawing, and the PDF reading filter",
     },
     CommandSpec {
         id: "flashcard.due",
@@ -1297,6 +1312,12 @@ struct SaveOrExportParams {
     to: Option<usize>,
     /// Write one file per page (`<name>-<page>.<ext>`).
     split: Option<bool>,
+    /// PDF only: `flatten` (default) draws strokes into the page; `annotations` writes them as
+    /// separate `/Ink` annotations on pages copied from a source PDF.
+    pdf_mode: Option<String>,
+    /// PDF only: write text recognized on scanned pages and pictures as invisible text so the
+    /// PDF can be searched elsewhere (default `true`; nothing is written when no page was read).
+    recognized_text: Option<bool>,
 }
 
 /// Target placement when importing a PDF file.
@@ -1435,6 +1456,9 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "element.exportPack" => crate::stickers::cmd_export_pack(session, id, params),
         "element.importPack" => crate::stickers::cmd_import_pack(session, id, params),
         "sync.setPreferenceSync" => crate::stickers::cmd_preference_sync(session, id, params),
+        "search.notebook" => crate::search::cmd_search_notebook(session, id, params),
+        "ocr.status" => crate::ocr::cmd_ocr_status(session),
+        "ocr.recognizePage" => crate::ocr::cmd_ocr_recognize_page(session, id, params),
         "styleFavorite.save" => cmd_style_favorite_save(session, id, params),
         "styleFavorite.apply" => cmd_style_favorite_apply(session, id, params),
         "styleFavorite.delete" => cmd_style_favorite_delete(session, id, params),
@@ -5218,21 +5242,73 @@ impl Session {
         self.export_pdf_bytes_for_pages(None)
     }
 
+    /// Like [`Session::export_pdf_bytes_for_pages`] with the strokes of pages copied from an
+    /// imported PDF written as editable ink annotations (`annotations`). Also returns the 0-based
+    /// pages that still have strokes drawn into the page content (always empty when
+    /// `annotations` is `false`).
+    pub fn export_pdf_bytes_with_mode(
+        &mut self,
+        pages: Option<&[usize]>,
+        annotations: bool,
+    ) -> Result<(Vec<u8>, Vec<usize>), EngineError> {
+        let ordered = match pages {
+            Some(indices) => {
+                validate_page_selection_ordered("export.pdf", indices, self.doc.page_count())?
+            }
+            None => (0..self.doc.page_count()).collect(),
+        };
+        let mode = if annotations {
+            PdfInkMode::Annotations
+        } else {
+            PdfInkMode::Flatten
+        };
+        let export = self.build_pdf_export(&ordered, mode, true);
+        self.last_export_status = Some(format!(
+            "Prepared {}-page PDF ({} bytes).",
+            ordered.len(),
+            export.bytes.len()
+        ));
+        Ok((export.bytes, export.flattened_pages))
+    }
+
+    /// Builds a PDF of the 0-based `ordered` pages. With `recognized_text`, text read from
+    /// scanned pages and pictures (see `ocr.recognizePage`) is written as invisible text.
+    pub(crate) fn build_pdf_export(
+        &mut self,
+        ordered: &[usize],
+        mode: PdfInkMode,
+        recognized_text: bool,
+    ) -> drawcraft_compose::PdfExport {
+        let runs = if recognized_text {
+            self.restore_recognized_text();
+            self.recognized_text_runs(ordered)
+        } else {
+            std::collections::HashMap::new()
+        };
+        export_notebook_pdf_pages_full(&self.doc, ordered, mode, &|page| {
+            runs.get(&page).cloned().unwrap_or_default()
+        })
+    }
+
     /// Exports either all pages (`None`) or the selected 0-based `pages` as PDF bytes.
     pub fn export_pdf_bytes_for_pages(
         &mut self,
         pages: Option<&[usize]>,
     ) -> Result<Vec<u8>, EngineError> {
-        let (pdf, page_count) = if let Some(indices) = pages {
-            let ordered =
-                validate_page_selection_ordered("export.pdf", indices, self.doc.page_count())?;
-            (
-                export_notebook_pdf_pages(&self.doc, &ordered),
-                ordered.len(),
-            )
-        } else {
-            (export_notebook_pdf(&self.doc), self.doc.page_count())
+        let ordered = match pages {
+            Some(indices) => {
+                validate_page_selection_ordered("export.pdf", indices, self.doc.page_count())?
+            }
+            None => (0..self.doc.page_count().max(1)).collect(),
         };
+        let page_count = if pages.is_some() {
+            ordered.len()
+        } else {
+            self.doc.page_count()
+        };
+        let pdf = self
+            .build_pdf_export(&ordered, PdfInkMode::Flatten, true)
+            .bytes;
         self.last_export_status = Some(format!(
             "Prepared {page_count}-page PDF ({} bytes).",
             pdf.len()
@@ -5598,7 +5674,7 @@ fn export_split(
     p: &SaveOrExportParams,
     pages: &[usize],
     format: &str,
-    render: impl Fn(&Session, usize) -> Result<Vec<u8>, EngineError>,
+    render: impl Fn(&mut Session, usize) -> Result<Vec<u8>, EngineError>,
 ) -> Result<Value, EngineError> {
     let page_count = session.doc.page_count().max(1);
     let mut files = Vec::with_capacity(pages.len());
@@ -5680,26 +5756,48 @@ fn cmd_export_svg(session: &mut Session, id: &str, params: &Value) -> Result<Val
     Ok(json!({ "path": written, "bytes": svg.len() }))
 }
 
+fn parse_pdf_mode(id: &str, raw: Option<&str>) -> Result<PdfInkMode, EngineError> {
+    match raw {
+        None | Some("flatten") => Ok(PdfInkMode::Flatten),
+        Some("annotations") => Ok(PdfInkMode::Annotations),
+        Some(other) => Err(invalid(
+            id,
+            format!("unknown pdf_mode `{other}`; use flatten or annotations"),
+        )),
+    }
+}
+
 fn cmd_export_pdf(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: SaveOrExportParams = parse_optional_params(id, params)?;
+    let mode = parse_pdf_mode(id, p.pdf_mode.as_deref())?;
+    let text = p.recognized_text.unwrap_or(true);
     let pages = export_page_selection(session, id, &p, true)?;
     if p.split == Some(true) {
         return export_split(session, id, &p, &pages, "PDF", |s, page| {
-            Ok(export_notebook_pdf_pages(&s.doc, &[page]))
+            Ok(s.build_pdf_export(&[page], mode, text).bytes)
         });
     }
-    let pdf = export_notebook_pdf_pages(&session.doc, &pages);
+    let export = session.build_pdf_export(&pages, mode, text);
+    let pdf = export.bytes;
     let page_count = pages.len();
-    if p.in_memory == Some(true) {
+    // Only an annotation export can leave strokes flattened, so only it reports them.
+    let flattened = (mode == PdfInkMode::Annotations).then_some(export.flattened_pages);
+    let mut result = if p.in_memory == Some(true) {
         session.last_export_status = Some(format!(
             "Generated {page_count}-page PDF ({} bytes).",
             pdf.len()
         ));
-        return Ok(json!({ "bytes": pdf.len(), "pageCount": page_count }));
+        json!({ "bytes": pdf.len(), "pageCount": page_count })
+    } else {
+        let written = write_export_bytes(id, p.path.as_deref(), &pdf)?;
+        session.last_export_status =
+            Some(format!("Exported {page_count}-page PDF to `{written}`."));
+        json!({ "path": written, "bytes": pdf.len(), "pageCount": page_count })
+    };
+    if let (Some(list), Some(obj)) = (flattened, result.as_object_mut()) {
+        obj.insert("flattenedPages".to_owned(), json!(list));
     }
-    let written = write_export_bytes(id, p.path.as_deref(), &pdf)?;
-    session.last_export_status = Some(format!("Exported {page_count}-page PDF to `{written}`."));
-    Ok(json!({ "path": written, "bytes": pdf.len(), "pageCount": page_count }))
+    Ok(result)
 }
 
 fn cmd_select_tool(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {

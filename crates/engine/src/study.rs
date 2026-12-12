@@ -65,6 +65,14 @@ struct StudyPrefsParams {
     finger_drawing: Option<bool>,
     #[serde(default)]
     pdf_dark_mode: Option<bool>,
+    #[serde(default)]
+    pdf_filter: Option<String>,
+    #[serde(default)]
+    pdf_filter_strength: Option<f32>,
+    #[serde(default)]
+    pdf_contrast: Option<f32>,
+    #[serde(default)]
+    pdf_brightness: Option<f32>,
 }
 
 #[derive(Default, Deserialize)]
@@ -256,18 +264,52 @@ pub(crate) fn cmd_card_review(
 }
 
 /// Updates the study-ergonomics preferences (left-handed layout, Pencil-only vs finger drawing,
-/// PDF dark reading). Missing fields keep their value.
+/// PDF reading filter). Missing fields keep their value. `pdf_filter` is `none`, `dark`, `oled`
+/// or `sepia`; `pdf_dark_mode` is the older switch for `dark`/`none` and is applied first.
 pub(crate) fn cmd_study_prefs(
     session: &mut Session,
     id: &str,
     params: &Value,
 ) -> Result<Value, EngineError> {
     let p: StudyPrefsParams = parse_params(id, params)?;
-    if p.left_handed.is_none() && p.finger_drawing.is_none() && p.pdf_dark_mode.is_none() {
+    if p.left_handed.is_none()
+        && p.finger_drawing.is_none()
+        && p.pdf_dark_mode.is_none()
+        && p.pdf_filter.is_none()
+        && p.pdf_filter_strength.is_none()
+        && p.pdf_contrast.is_none()
+        && p.pdf_brightness.is_none()
+    {
         return Err(invalid(
             id,
-            "requires at least one of `left_handed`, `finger_drawing` or `pdf_dark_mode`",
+            "requires at least one of `left_handed`, `finger_drawing`, `pdf_dark_mode`, `pdf_filter`, `pdf_filter_strength`, `pdf_contrast` or `pdf_brightness`",
         ));
+    }
+    let filter =
+        match p.pdf_filter.as_deref() {
+            None => None,
+            Some(name) => Some(drawcraft_color::PdfFilter::from_name(name).ok_or_else(|| {
+                invalid(id, "`pdf_filter` must be one of none, dark, oled, sepia")
+            })?),
+        };
+    if let Some(strength) = p.pdf_filter_strength
+        && !strength.is_finite()
+    {
+        return Err(invalid(
+            id,
+            "`pdf_filter_strength` must be a number from 0 to 1",
+        ));
+    }
+    for (name, value) in [
+        ("pdf_contrast", p.pdf_contrast),
+        ("pdf_brightness", p.pdf_brightness),
+    ] {
+        if value.is_some_and(|v| !v.is_finite()) {
+            return Err(invalid(
+                id,
+                format!("`{name}` must be a number from 0.5 to 2"),
+            ));
+        }
     }
     if let Some(v) = p.left_handed {
         session.prefs.left_handed = v;
@@ -276,14 +318,30 @@ pub(crate) fn cmd_study_prefs(
         session.prefs.finger_drawing = v;
     }
     if let Some(v) = p.pdf_dark_mode {
-        session.prefs.pdf_dark_mode = v;
+        session.prefs.set_pdf_dark_mode(v);
+    }
+    if let Some(filter) = filter {
+        session.prefs.set_pdf_filter(filter);
+    }
+    if let Some(strength) = p.pdf_filter_strength {
+        session.prefs.pdf_filter_strength = drawcraft_color::sanitize_filter_strength(strength);
+    }
+    if let Some(v) = p.pdf_contrast {
+        session.prefs.pdf_contrast = drawcraft_color::sanitize_page_adjust(v);
+    }
+    if let Some(v) = p.pdf_brightness {
+        session.prefs.pdf_brightness = drawcraft_color::sanitize_page_adjust(v);
     }
     let _ = session.save_prefs();
     session.bump_revision();
     Ok(json!({
+        "pdf_contrast": session.prefs.pdf_contrast,
+        "pdf_brightness": session.prefs.pdf_brightness,
         "left_handed": session.prefs.left_handed,
         "finger_drawing": session.prefs.finger_drawing,
         "pdf_dark_mode": session.prefs.pdf_dark_mode,
+        "pdf_filter": session.prefs.effective_pdf_filter().name(),
+        "pdf_filter_strength": session.prefs.pdf_filter_strength,
     }))
 }
 
@@ -424,6 +482,32 @@ mod tests {
     }
 
     #[test]
+    fn page_contrast_and_brightness_are_set_clamped_and_refuse_non_numbers()
+    -> Result<(), EngineError> {
+        let mut s = Session::default();
+        let v = run(&mut s, "prefs.setStudy", json!({"pdf_contrast": 1.5}))?;
+        assert_eq!(v["pdf_contrast"], 1.5);
+        assert_eq!(v["pdf_brightness"], 1.0);
+        let v = run(
+            &mut s,
+            "prefs.setStudy",
+            json!({"pdf_brightness": 99, "pdf_contrast": 0.0}),
+        )?;
+        assert_eq!(v["pdf_brightness"], 2.0);
+        assert_eq!(v["pdf_contrast"], 0.5);
+        assert!(run(&mut s, "prefs.setStudy", json!({"pdf_contrast": "high"})).is_err());
+        assert!(
+            run(
+                &mut s,
+                "prefs.setStudy",
+                json!({"pdf_brightness": null, "left_handed": null})
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn study_prefs_update_selectively_and_reject_empty_requests() -> Result<(), EngineError> {
         let mut s = Session::default();
         assert!(run(&mut s, "prefs.setStudy", json!({})).is_err());
@@ -437,6 +521,51 @@ mod tests {
             json!({"left_handed": true, "pdf_dark_mode": true}),
         )?;
         assert!(s.prefs.left_handed && s.prefs.finger_drawing && s.prefs.pdf_dark_mode);
+        Ok(())
+    }
+
+    #[test]
+    fn the_pdf_filter_is_set_by_name_with_a_clamped_strength() -> Result<(), EngineError> {
+        let mut s = Session::default();
+        let v = run(&mut s, "prefs.setStudy", json!({"pdf_filter": "sepia"}))?;
+        assert_eq!(v["pdf_filter"], "sepia");
+        assert_eq!(v["pdf_dark_mode"], false);
+        assert_eq!(v["pdf_filter_strength"], 1.0);
+        let v = run(&mut s, "prefs.setStudy", json!({"pdf_filter": "dark"}))?;
+        assert_eq!(
+            (v["pdf_filter"].as_str(), v["pdf_dark_mode"].as_bool()),
+            (Some("dark"), Some(true))
+        );
+        let v = run(
+            &mut s,
+            "prefs.setStudy",
+            json!({"pdf_filter": "oled", "pdf_filter_strength": 0.456}),
+        )?;
+        assert_eq!(v["pdf_filter"], "oled");
+        assert_eq!(v["pdf_dark_mode"], false);
+        assert!((v["pdf_filter_strength"].as_f64().unwrap_or(0.0) - 0.46).abs() < 1e-6);
+        let v = run(&mut s, "prefs.setStudy", json!({"pdf_filter_strength": 9}))?;
+        assert_eq!(v["pdf_filter_strength"], 1.0);
+        assert_eq!(v["pdf_filter"], "oled", "strength alone keeps the filter");
+
+        // The older switch still works and wins over an older choice when sent alone.
+        let v = run(&mut s, "prefs.setStudy", json!({"pdf_dark_mode": false}))?;
+        assert_eq!(v["pdf_filter"], "none");
+        let v = run(&mut s, "prefs.setStudy", json!({"pdf_dark_mode": true}))?;
+        assert_eq!(v["pdf_filter"], "dark");
+
+        for bad in [
+            json!({"pdf_filter": "neon"}),
+            json!({"pdf_filter": 3}),
+            json!({"pdf_filter_strength": "high"}),
+        ] {
+            assert!(run(&mut s, "prefs.setStudy", bad).is_err());
+        }
+        assert_eq!(
+            s.prefs.effective_pdf_filter(),
+            drawcraft_color::PdfFilter::Dark,
+            "refusals change nothing"
+        );
         Ok(())
     }
 

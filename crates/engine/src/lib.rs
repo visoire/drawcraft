@@ -12,6 +12,9 @@
 
 pub mod commands;
 pub mod library;
+pub mod ocr;
+pub mod ocr_store;
+pub mod search;
 pub mod stickers;
 pub mod study;
 pub mod sync_state;
@@ -22,7 +25,7 @@ pub use commands::{
 };
 pub use drawcraft_compose::{
     PdfDocumentSummary, PdfError, PdfPageRenderer, ROBOTO_BOLD_ITALIC_TTF, ROBOTO_BOLD_TTF,
-    ROBOTO_ITALIC_TTF, ROBOTO_REGULAR_TTF, RenderedPdfPage,
+    ROBOTO_ITALIC_TTF, ROBOTO_REGULAR_TTF, RenderedPdfPage, pdf_text::pdf_picture_rects,
 };
 pub use drawcraft_format::looks_like_package_bytes;
 /// Tiered storage model (hot LRU, byte caps, revision-bound flush) for UI shells.
@@ -165,6 +168,8 @@ pub struct Session {
     pub prefs: UserStudioConfig,
     pub(crate) library: library::LibraryState,
     pub(crate) sync: sync_state::SessionSyncState,
+    pub(crate) search: search::SearchCache,
+    pub(crate) ocr: ocr::OcrState,
 }
 
 impl Default for Session {
@@ -210,6 +215,8 @@ impl Session {
                 ..Default::default()
             },
             sync: sync_state::SessionSyncState::default(),
+            search: search::SearchCache::default(),
+            ocr: ocr::OcrState::default(),
         };
         session.apply_pen_size_preferences();
         session
@@ -1085,6 +1092,100 @@ mod export_scope_tests {
             let out = s.execute("export.pdf", &params).unwrap();
             assert_eq!(out["pageCount"], expected, "{params}");
         }
+    }
+
+    #[test]
+    fn pdf_mode_defaults_to_flatten_and_unknown_modes_are_refused() {
+        let mut s = five_page_session();
+        let plain = s
+            .execute("export.pdf", &json!({ "in_memory": true }))
+            .unwrap();
+        assert!(plain.get("flattenedPages").is_none());
+        let flat = s
+            .execute(
+                "export.pdf",
+                &json!({ "in_memory": true, "pdf_mode": "flatten" }),
+            )
+            .unwrap();
+        assert!(flat.get("flattenedPages").is_none());
+        assert_eq!(plain["bytes"], flat["bytes"]);
+        for bad in [json!("Annotations"), json!("ink"), json!(""), json!(3)] {
+            assert!(
+                s.execute("export.pdf", &json!({ "in_memory": true, "pdf_mode": bad }))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn annotation_export_reports_pages_whose_strokes_stay_flattened() {
+        let mut s = five_page_session();
+        let doc = std::sync::Arc::make_mut(&mut s.doc);
+        let id = doc.alloc_stroke_id();
+        let pts = vec![
+            drawcraft_doc::StrokeSample::from_xy_pressure(10.0, 10.0, 0.5),
+            drawcraft_doc::StrokeSample::from_xy_pressure(90.0, 40.0, 0.5),
+        ];
+        doc.strokes
+            .push(std::sync::Arc::new(drawcraft_doc::InkStroke::new(
+                id,
+                drawcraft_doc::PenSettings::fountain_pen(),
+                pts.clone(),
+                pts,
+            )));
+        doc.sync_active_to_pages();
+        let out = s
+            .execute(
+                "export.pdf",
+                &json!({ "in_memory": true, "pdf_mode": "annotations" }),
+            )
+            .unwrap();
+        // No page has a PDF background, so the one page with a stroke is flattened.
+        assert_eq!(out["flattenedPages"], json!([s.doc.current_page]));
+        assert_eq!(out["pageCount"], 5);
+    }
+
+    #[test]
+    fn bytes_export_with_annotations_matches_the_command_and_reports_flattened_pages() {
+        let mut s = five_page_session();
+        let doc = std::sync::Arc::make_mut(&mut s.doc);
+        let id = doc.alloc_stroke_id();
+        let pts = vec![
+            drawcraft_doc::StrokeSample::from_xy_pressure(10.0, 10.0, 0.5),
+            drawcraft_doc::StrokeSample::from_xy_pressure(90.0, 40.0, 0.5),
+        ];
+        doc.strokes
+            .push(std::sync::Arc::new(drawcraft_doc::InkStroke::new(
+                id,
+                drawcraft_doc::PenSettings::fountain_pen(),
+                pts.clone(),
+                pts,
+            )));
+        doc.sync_active_to_pages();
+
+        // Flatten mode is the old export, byte for byte, and reports nothing.
+        let (flat, none) = s.export_pdf_bytes_with_mode(None, false).unwrap();
+        assert_eq!(flat, s.export_pdf_bytes().unwrap());
+        assert!(none.is_empty());
+
+        let (annotated, flattened) = s.export_pdf_bytes_with_mode(None, true).unwrap();
+        assert_eq!(flattened, vec![s.doc.current_page]);
+        assert!(annotated.starts_with(b"%PDF-"));
+        let via_command = s
+            .execute(
+                "export.pdf",
+                &json!({ "in_memory": true, "pdf_mode": "annotations" }),
+            )
+            .unwrap();
+        assert_eq!(via_command["bytes"], annotated.len());
+        assert_eq!(via_command["flattenedPages"], json!(flattened));
+
+        // A selection keeps its order and is validated like the old call.
+        let (two, _) = s.export_pdf_bytes_with_mode(Some(&[3, 0]), true).unwrap();
+        assert!(two.starts_with(b"%PDF-"));
+        assert!(s.export_pdf_bytes_with_mode(Some(&[9]), true).is_err());
+        assert!(s.export_pdf_bytes_with_mode(Some(&[9]), false).is_err());
     }
 
     #[test]

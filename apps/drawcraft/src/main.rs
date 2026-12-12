@@ -12,6 +12,8 @@
 #[cfg(not(target_os = "windows"))]
 mod unix_platform;
 
+mod ocr_models;
+
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]
@@ -271,7 +273,7 @@ fn main() -> eframe::Result {
     let library_dir = drawcraft_engine::default_library_dir();
     install_panic_logger(library_dir.clone());
 
-    let (_monitor_guard, hooks) = install_platform_hooks();
+    let (_monitor_guard, mut hooks) = install_platform_hooks();
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -286,10 +288,29 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    let session = match library_dir.clone() {
+    let mut session = match library_dir.clone() {
         Some(dir) => Session::open_desktop_library(dir),
         None => Session::default(),
     };
+    // Text read in an earlier session is searchable even without the model files.
+    if let Some(path) = library_dir.as_ref().map(|d| d.join(ocr_models::TEXT_FILE)) {
+        if let Some(json) = ocr_models::read_text_file(&path) {
+            session.load_recognized_text(&json);
+        }
+        hooks.save_recognized_text = Some(Box::new(move |json| {
+            ocr_models::write_text_file(&path, &json);
+        }));
+    }
+    if let Some(recognizer) = ocr_models::model_folder(library_dir.as_deref())
+        .and_then(|folder| ocr_models::load_recognizer(&folder))
+    {
+        session.set_recognizer(Some(std::sync::Arc::clone(&recognizer)));
+        // The window reads pages through a worker thread, so that it stays responsive.
+        if let Some((start, poll)) = ocr_models::worker_hooks(recognizer) {
+            hooks.ocr_start = Some(start);
+            hooks.ocr_poll = Some(poll);
+        }
+    }
 
     let result = eframe::run_native(
         "DrawCraft",

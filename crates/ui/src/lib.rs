@@ -32,9 +32,11 @@ pub mod pages_sidebar;
 pub mod pdf_view;
 pub mod profile_screen;
 mod scan;
+pub mod search_bar;
 pub mod study_ui;
 pub mod stylus;
 pub mod sync_worker;
+pub mod text_reading;
 pub mod theme;
 pub mod toolbar;
 
@@ -232,6 +234,13 @@ fn is_picked_package(picked: &PickedOpenFile) -> bool {
 
 #[derive(Clone, Debug)]
 pub struct ViewState {
+    pub search: search_bar::SearchBarState,
+    pub ocr_pending: Option<PendingOcr>,
+    pub ocr_next_id: u64,
+    /// The text recognition notice and the run over all pages.
+    pub reading: text_reading::TextReading,
+    /// Recognized-text revision last handed to the host, and when.
+    pub text_saved: (u64, f64),
     pub screen: AppScreen,
     pub profile_return_screen: AppScreen,
     pub library_search: String,
@@ -381,6 +390,8 @@ pub struct ViewState {
     pub export_format: FileDialogKind,
     pub export_target_pages: Option<Vec<usize>>,
     pub export_separate_files: bool,
+    /// Write pen strokes of PDF-backed pages as editable PDF annotations when exporting a PDF.
+    pub export_pdf_annotations: bool,
     pub export_feedback: Option<(bool, String)>,
     pub notebook_title_draft: String,
     pub notebook_cover_draft: drawcraft_doc::NotebookCover,
@@ -404,6 +415,8 @@ pub struct ViewState {
     pub cover_color_draft: customization_modals::CoverColorDraftState,
     pub cached_page_key: (usize, usize),
     pub cached_color_key: Option<(drawcraft_doc::UiTheme, bool, drawcraft_doc::PaperColor)>,
+    /// Filter the cached ink was built for; ink colors depend on it on PDF-backed pages.
+    pub cached_ink_filter: drawcraft_color::PdfFilter,
     pub motion: motion::MotionState,
     pub(crate) context_tray: toolbar::ContextTrayTransition,
     pub(crate) color_dock: toolbar::ColorDockState,
@@ -440,6 +453,11 @@ impl Default for ViewState {
     fn default() -> Self {
         let default_preset = drawcraft_doc::NotebookPreset::EverydayLined;
         Self {
+            search: search_bar::SearchBarState::default(),
+            ocr_pending: None,
+            reading: text_reading::TextReading::default(),
+            text_saved: (0, 0.0),
+            ocr_next_id: 1,
             screen: AppScreen::Home,
             profile_return_screen: AppScreen::Home,
             library_search: String::new(),
@@ -570,6 +588,7 @@ impl Default for ViewState {
             export_format: FileDialogKind::Pdf,
             export_target_pages: None,
             export_separate_files: false,
+            export_pdf_annotations: false,
             export_feedback: None,
             notebook_title_draft: "Quick Notes".to_string(),
             notebook_cover_draft: drawcraft_doc::NotebookCover::ClassicNavy,
@@ -594,6 +613,7 @@ impl Default for ViewState {
             ),
             cached_page_key: (0, 0),
             cached_color_key: None,
+            cached_ink_filter: drawcraft_color::PdfFilter::None,
             motion: motion::MotionState::default(),
             context_tray: toolbar::ContextTrayTransition::default(),
             color_dock: toolbar::ColorDockState::default(),
@@ -754,6 +774,28 @@ pub type PickSavePathFn = Box<dyn FnMut(FileDialogKind, &str) -> Option<PathBuf>
 pub type SaveBytesDialogFn = Box<dyn FnMut(FileDialogKind, &str, Vec<u8>)>;
 pub type PickOpenFileFn = Box<dyn FnMut(FileDialogKind) -> Option<PickedOpenFile>>;
 pub type PollFileEventsFn = Box<dyn FnMut() -> Vec<AsyncFileEvent>>;
+
+/// Result of a text recognition job that a host ran elsewhere (the web worker).
+#[derive(Clone, Debug)]
+pub struct OcrDone {
+    /// The id given to [`OcrStartFn`].
+    pub id: u64,
+    pub result: Result<drawcraft_ocr::OcrPage, String>,
+}
+
+/// Starts reading an RGBA image on the host: `(job id, pixels, width, height)`. Returns at once.
+pub type OcrStartFn = Box<dyn FnMut(u64, Vec<u8>, u32, u32)>;
+/// Drains finished text recognition jobs.
+pub type OcrPollFn = Box<dyn FnMut() -> Vec<OcrDone>>;
+/// Writes recognized text to the device; the host hands it back to the session at start.
+pub type SaveTextFn = Box<dyn FnMut(String)>;
+
+/// A text recognition job that was started and has not finished.
+#[derive(Clone, Debug)]
+pub struct PendingOcr {
+    pub id: u64,
+    pub ticket: drawcraft_engine::ocr::OcrTicket,
+}
 pub type OpenDroppedFileFn = Box<dyn FnMut(Arc<dyn egui::DroppedFile + Send + Sync>)>;
 pub type SaveWebCacheFn = Box<dyn FnMut(&str)>;
 /// Reports how safely the workspace is persisted (browser storage state).
@@ -826,6 +868,11 @@ pub struct PlatformHooks {
     pub save_bytes_dialog: Option<SaveBytesDialogFn>,
     pub pick_open_file: Option<PickOpenFileFn>,
     pub poll_file_events: Option<PollFileEventsFn>,
+    /// Starts reading a page image on the host. Without it (and without a recognizer in the
+    /// session) text recognition is not available.
+    pub ocr_start: Option<OcrStartFn>,
+    pub ocr_poll: Option<OcrPollFn>,
+    pub save_recognized_text: Option<SaveTextFn>,
     pub open_dropped_file: Option<OpenDroppedFileFn>,
     pub save_web_cache: Option<SaveWebCacheFn>,
     pub storage_status: Option<StorageStatusFn>,
@@ -1642,6 +1689,35 @@ impl DrawCraftApp {
         }
     }
 
+    /// Takes in the text recognition jobs that the host finished.
+    fn poll_ocr_results(&mut self) {
+        let Some(poll) = self.hooks.ocr_poll.as_mut() else {
+            return;
+        };
+        for done in poll() {
+            if self.view.ocr_pending.as_ref().map(|p| p.id) != Some(done.id) {
+                continue;
+            }
+            let Some(pending) = self.view.ocr_pending.take() else {
+                continue;
+            };
+            let result = match done.result {
+                Ok(text) => Ok(self.session.ocr_store(pending.ticket, text)),
+                Err(reason) => Err(reason),
+            };
+            // A run over all pages only counts; it reports once at the end.
+            let counted = result.as_ref().copied().map_err(|_| ());
+            if self.view.reading.take_job_result(counted).is_some() {
+                continue;
+            }
+            let message = match result {
+                Ok(lines) => study_ui::read_text_message(lines),
+                Err(reason) => reason,
+            };
+            study_ui::set_status(self, message);
+        }
+    }
+
     fn poll_async_file_events_and_drops(&mut self, ctx: &egui::Context) {
         if let Some(poll) = self.hooks.poll_file_events.as_mut() {
             let events = poll();
@@ -2115,6 +2191,7 @@ impl DrawCraftApp {
             worker.shutdown(&mut self.session);
         }
         let _ = self.session.save_library();
+        text_reading::persist(self, 0.0, true);
     }
 
     fn pump_background_autosave(&mut self, now_s: f64) {
@@ -2298,6 +2375,14 @@ impl DrawCraftApp {
         self.handle_shortcuts(&ctx);
         self.handle_page_clipboard_events(&ctx, &events);
         self.poll_async_file_events_and_drops(&ctx);
+        self.poll_ocr_results();
+        text_reading::advance(self, &ctx);
+        let now_s = ctx.input(|i| i.time);
+        text_reading::persist(self, now_s, false);
+        if self.view.ocr_pending.is_some() {
+            // The result arrives from another thread, which does not wake the window.
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         self.pump_import_queue(&ctx);
         sync_worker::poll_and_tick(self, &ctx, now_ms);
         self.pump_background_autosave(now_s);
@@ -2678,6 +2763,7 @@ pub(crate) fn sync_view_to_active_notebook(app: &mut DrawCraftApp) {
     app.view.notebook_favorite_draft = app.session.doc.favorite;
     app.view.notebook_tags_draft = app.session.doc.tags.clone();
     app.view.notebook_tag_input_draft.clear();
+    app.view.search.close();
     app.view.pages_bookmarked_only = false;
     app.view.pages_select_mode = false;
     app.view.selected_page_indices.clear();

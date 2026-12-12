@@ -10,10 +10,15 @@ publish = false
 [dependencies]
 drawcraft-tablet.workspace = true
 drawcraft-engine.workspace = true
+drawcraft-ocr = { workspace = true, features = ["ocrs"] }
 drawcraft-ui.workspace = true
 eframe.workspace = true
 egui.workspace = true
 log.workspace = true
+
+[dev-dependencies]
+drawcraft-doc.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

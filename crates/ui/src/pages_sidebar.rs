@@ -12,6 +12,7 @@ use crate::customization_modals::paint_paper_preview_colors;
 use crate::icons::{Icon, compact_icon_button, icon_button, paint_icon};
 use crate::inspector::card_frame;
 use crate::modal::{self, ActiveModal};
+use crate::pdf_view::DisplayInk;
 use crate::theme::{Tokens, to_color32};
 
 pub(crate) const DEFAULT_SIDEBAR_WIDTH: f32 = 276.0;
@@ -1711,6 +1712,7 @@ struct CachedThumbStroke {
 
 #[derive(Clone, PartialEq, Eq)]
 struct ThumbCacheKey {
+    ink_filter: drawcraft_color::PdfFilter,
     notebook_idx: usize,
     page_idx: usize,
     width_bits: u32,
@@ -1785,7 +1787,7 @@ fn build_single_thumb_stroke(
     }
     let is_highlighter = stroke.pen.kind == PenKind::Highlighter;
     let resolved_color =
-        eff_paper.resolve_ink_color(theme, eff_contrast, stroke.pen.color, is_highlighter);
+        eff_paper.display_ink_color(theme, eff_contrast, stroke.pen.color, is_highlighter);
     let mut color = to_color32(resolved_color);
     if is_highlighter {
         let alpha = ((f32::from(color.a()) * 0.42).round() as u8).max(40);
@@ -2196,11 +2198,13 @@ fn paint_thumbnail_foreground_cached(
     if page.strokes.is_empty() && page.texts.is_empty() && page.shapes.is_empty() {
         return;
     }
+    let ink = crate::pdf_view::InkFilterScope::for_page(ui.ctx(), page.pdf_backdrop.is_some());
     let stroke_digest = page
         .strokes
         .iter()
         .fold(0u64, |acc, s| acc.rotate_left(7) ^ s.id.0);
     let key = ThumbCacheKey {
+        ink_filter: ink.filter(),
         notebook_idx: target.notebook_idx,
         page_idx: target.page_idx,
         width_bits: (sheet_rect.width() * 2.0).round().to_bits(),
@@ -2327,6 +2331,7 @@ fn paint_thumbnail_images(ui: &egui::Ui, sheet_rect: egui::Rect, page: &Notebook
 
 #[derive(Clone, PartialEq, Eq)]
 struct HomeThumbStrokeKey {
+    ink_filter: drawcraft_color::PdfFilter,
     created_at_ms: i64,
     width_bits: u32,
     height_bits: u32,
@@ -2361,7 +2366,9 @@ pub(crate) fn paint_thumbnail_strokes_cached(
         .strokes
         .iter()
         .fold(0u64, |acc, s| acc.rotate_left(7) ^ s.id.0);
+    let ink = crate::pdf_view::InkFilterScope::for_page(ui.ctx(), page.pdf_backdrop.is_some());
     let key = HomeThumbStrokeKey {
+        ink_filter: ink.filter(),
         created_at_ms: doc_id.0,
         width_bits: sheet_rect.width().to_bits(),
         height_bits: sheet_rect.height().to_bits(),
@@ -2494,7 +2501,7 @@ fn append_thumbnail_text_assets(
     let mut shaped_lines_emitted = 0_usize;
     for item in &page.texts {
         let item = item.as_ref().sanitized();
-        let color = to_color32(eff_paper.resolve_ink_color(theme, eff_contrast, item.color, false));
+        let color = to_color32(eff_paper.display_ink_color(theme, eff_contrast, item.color, false));
         let raw_font_size = (item.size * scale).clamp(1.0, 7.0);
         let max_w = item.effective_max_width(page.width);
         let lines = drawcraft_doc::wrap_text_lines(&item.text, max_w, |ch| {
@@ -2739,10 +2746,10 @@ fn rasterize_thumbnail_shapes(
     for item in &page.shapes {
         let shape = item.as_ref().sanitized();
         let color =
-            to_color32(eff_paper.resolve_ink_color(theme, eff_contrast, shape.color, false));
+            to_color32(eff_paper.display_ink_color(theme, eff_contrast, shape.color, false));
         let fill = shape
             .fill_color
-            .map(|fc| to_color32(eff_paper.resolve_ink_color(theme, eff_contrast, fc, false)));
+            .map(|fc| to_color32(eff_paper.display_ink_color(theme, eff_contrast, fc, false)));
         let radius = ((shape.width * scale_img).clamp(1.0, 4.0) * 0.5).max(0.65);
         for (points, closed) in shape.path_segments() {
             let pts = decimate_thumb_img_points(&points, sx_img, sy_img);

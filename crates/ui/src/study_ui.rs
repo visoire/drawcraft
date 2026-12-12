@@ -5,6 +5,7 @@
 //! Every mutation goes through `drawcraft-engine` commands; this module only reads the
 //! document to draw it.
 
+use drawcraft_color::PdfFilter;
 use drawcraft_doc::{ReviewGrade, StudyTapeItem};
 use drawcraft_geom::{Affine2, Point};
 use egui::{
@@ -22,7 +23,6 @@ const MIN_TAPE_DRAG_PX: f32 = 12.0;
 /// Smallest tape side in page points.
 const MIN_TAPE_PAGE_SIDE: f64 = 8.0;
 const MAX_PALETTE_ROWS: usize = 12;
-const MAX_FIND_RESULTS: usize = 50;
 const ROW_HEIGHT: f32 = 44.0;
 
 /// Which tab of the flashcard window is shown.
@@ -53,7 +53,6 @@ pub struct StudyUiState {
     answer_shown: bool,
     pub palette_open: bool,
     palette_query: String,
-    palette_find: bool,
     palette_selected: usize,
     palette_focus: bool,
     /// Single finger currently panning because Pencil-only mode keeps fingers from drawing.
@@ -105,17 +104,23 @@ pub fn detect_shortcut(i: &egui::InputState, in_editor: bool) -> Option<StudySho
 
 pub(crate) fn execute_shortcut(app: &mut DrawCraftApp, shortcut: StudyShortcut) {
     match shortcut {
-        StudyShortcut::CommandPalette => open_palette(app, false),
-        StudyShortcut::FindInNotebook => open_palette(app, true),
+        StudyShortcut::CommandPalette => open_palette(app),
+        StudyShortcut::FindInNotebook => open_find(app),
         StudyShortcut::FitWidth => fit_width(app),
         StudyShortcut::FitPage => app.view.fit_requested = true,
     }
 }
 
-fn open_palette(app: &mut DrawCraftApp, find: bool) {
+/// Opens the search bar of the notebook (text on the pages and text of PDF backgrounds).
+fn open_find(app: &mut DrawCraftApp) {
+    crate::canvas::commit_pending_text(app);
+    app.view.study.palette_open = false;
+    app.view.search.open();
+}
+
+fn open_palette(app: &mut DrawCraftApp) {
     let s = &mut app.view.study;
     s.palette_open = true;
-    s.palette_find = find;
     s.palette_query.clear();
     s.palette_selected = 0;
     s.palette_focus = true;
@@ -286,6 +291,72 @@ fn place_tape(app: &mut DrawCraftApp, xf: Affine2, a: Pos2, b: Pos2) {
     );
 }
 
+/// Reads the printed text of the current page (its PDF background, else its first picture) so that
+/// the search bar finds it. The result stays in the session only.
+fn read_page_text(app: &mut DrawCraftApp) {
+    if app.view.reading.is_running() {
+        set_status(app, "Already reading text. Please wait.".to_string());
+        return;
+    }
+    let page = app.session.doc.active_page_index();
+    // A host that reads elsewhere (worker thread, web worker) keeps the window responsive.
+    if app.hooks.ocr_start.is_some() {
+        read_page_text_on_host(app, page);
+        return;
+    }
+    let message = match app
+        .session
+        .execute("ocr.recognizePage", &json!({ "page": page }))
+    {
+        Ok(v) => read_text_message(v["lines"].as_u64().unwrap_or(0) as usize),
+        Err(drawcraft_engine::EngineError::InvalidParams { reason, .. }) => reason,
+        Err(other) => other.to_string(),
+    };
+    set_status(app, message);
+}
+
+/// Hands the page to the host (the web worker) and returns at once; the result is taken in by
+/// `poll_ocr_results`.
+fn read_page_text_on_host(app: &mut DrawCraftApp, page: usize) {
+    use drawcraft_engine::ocr::OcrPrepared;
+    if app.view.ocr_pending.is_some() {
+        set_status(app, "Already reading a page. Please wait.".to_string());
+        return;
+    }
+    let status = match app.session.ocr_prepare(page) {
+        Ok(OcrPrepared::Cached { lines }) => read_text_message(lines),
+        Ok(OcrPrepared::Job(job)) => {
+            let id = app.view.ocr_next_id;
+            app.view.ocr_next_id += 1;
+            if let Some(start) = app.hooks.ocr_start.as_mut() {
+                start(id, job.rgba, job.width, job.height);
+            }
+            app.view.ocr_pending = Some(crate::PendingOcr {
+                id,
+                ticket: job.ticket,
+            });
+            "Reading text on this page. You can keep working.".to_string()
+        }
+        Err(reason) => reason,
+    };
+    set_status(app, status);
+}
+
+/// Shows `message` in the text recognition notice on the canvas, and on the study status line.
+pub(crate) fn set_status(app: &mut DrawCraftApp, message: String) {
+    app.view.reading.notice(message.clone());
+    app.view.study.status = Some(message);
+}
+
+/// The status line after a page was read.
+pub(crate) fn read_text_message(lines: usize) -> String {
+    match lines {
+        0 => "No printed text found on this page.".to_string(),
+        1 => "Read 1 line of text on this page. Search can find it now.".to_string(),
+        n => format!("Read {n} lines of text on this page. Search can find them now."),
+    }
+}
+
 /// Executes an engine command and keeps its error (if any) for the status line.
 fn run(app: &mut DrawCraftApp, id: &str, params: serde_json::Value) -> Option<serde_json::Value> {
     match app.session.execute(id, &params) {
@@ -323,11 +394,22 @@ fn toggle_row(ui: &mut egui::Ui, value: &mut bool, label: &str, hint: &str, t: &
     changed
 }
 
-/// Left-handed layout, Pencil-only vs finger drawing and dark PDF pages.
+/// What each PDF page filter does, for a hover hint.
+fn pdf_filter_hint(filter: PdfFilter) -> &'static str {
+    match filter {
+        PdfFilter::None => "Pages as they are.",
+        PdfFilter::Dark => "Inverts page lightness for night reading; colors stay recognizable.",
+        PdfFilter::Oled => {
+            "Like Dark, with pure black paper so an OLED screen switches those pixels off."
+        }
+        PdfFilter::Sepia => "A warm paper tone that is easier on the eyes.",
+    }
+}
+
+/// Left-handed layout and Pencil-only vs finger drawing.
 pub(crate) fn draw_study_prefs_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let mut left = app.session.prefs.left_handed;
     let mut finger = app.session.prefs.finger_drawing;
-    let mut dark_pdf = app.session.prefs.pdf_dark_mode;
     Frame::new()
         .fill(t.panel_bg)
         .stroke(Stroke::new(1.0, t.border))
@@ -336,7 +418,7 @@ pub(crate) fn draw_study_prefs_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t
         .show(ui, |ui| {
             ui.label(RichText::new("Writing and reading").strong().color(t.text));
             ui.label(
-                RichText::new("How the Pencil, your fingers and PDF pages behave.")
+                RichText::new("How the Pencil and your fingers behave.")
                     .size(12.0)
                     .color(t.text_muted),
             );
@@ -363,15 +445,6 @@ pub(crate) fn draw_study_prefs_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t
             ) {
                 run(app, "prefs.setStudy", json!({ "left_handed": left }));
             }
-            if toggle_row(
-                ui,
-                &mut dark_pdf,
-                "Dark PDF pages",
-                "Inverts page lightness for night reading; colors and annotations stay readable.",
-                t,
-            ) {
-                run(app, "prefs.setStudy", json!({ "pdf_dark_mode": dark_pdf }));
-            }
             if app.session.prefs.finger_drawing {
                 ui.label(
                     RichText::new("Pencil-only is off: a resting palm may leave marks.")
@@ -382,6 +455,105 @@ pub(crate) fn draw_study_prefs_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t
         });
 }
 
+/// Reading filter for PDF pages: Off, Dark, OLED black or Sepia, with a strength.
+pub(crate) fn draw_pdf_filter_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let filter = app.session.prefs.effective_pdf_filter();
+    let mut strength = app.session.prefs.pdf_filter_strength;
+    Frame::new()
+        .fill(t.panel_bg)
+        .stroke(Stroke::new(1.0, t.border))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().slider_width = (ui.available_width() - 190.0).clamp(120.0, 360.0);
+            ui.label(RichText::new("PDF page colors").strong().color(t.text));
+            ui.label(
+                RichText::new(
+                    "Changes how PDF pages look while you read. Exports keep the original colors.",
+                )
+                .size(12.0)
+                .color(t.text_muted),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for option in PdfFilter::ALL {
+                    let resp = ui
+                        .add_sized(
+                            vec2(88.0, ROW_HEIGHT),
+                            egui::Button::selectable(
+                                filter == option,
+                                RichText::new(option.label()).color(t.text),
+                            ),
+                        )
+                        .on_hover_text(pdf_filter_hint(option));
+                    if resp.clicked() && filter != option {
+                        run(
+                            app,
+                            "prefs.setStudy",
+                            json!({ "pdf_filter": option.name() }),
+                        );
+                    }
+                }
+            });
+            if filter != PdfFilter::None {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(ROW_HEIGHT);
+                    ui.label(RichText::new("Strength").color(t.text_muted));
+                    let resp = ui.add(
+                        egui::Slider::new(&mut strength, 0.0..=1.0)
+                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                    );
+                    if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                        run(
+                            app,
+                            "prefs.setStudy",
+                            json!({ "pdf_filter_strength": strength }),
+                        );
+                    }
+                });
+            }
+            let (lo, hi) = drawcraft_color::PAGE_ADJUST_RANGE;
+            for (label, key, current) in [
+                ("Contrast", "pdf_contrast", app.session.prefs.pdf_contrast),
+                (
+                    "Brightness",
+                    "pdf_brightness",
+                    app.session.prefs.pdf_brightness,
+                ),
+            ] {
+                let mut value = current;
+                ui.horizontal(|ui| {
+                    ui.set_min_height(ROW_HEIGHT);
+                    ui.label(RichText::new(label).color(t.text_muted));
+                    let resp = ui.add(
+                        egui::Slider::new(&mut value, lo..=hi)
+                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                    );
+                    if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                        run(app, "prefs.setStudy", json!({ key: value }));
+                    }
+                });
+            }
+            let adjusted = (app.session.prefs.pdf_contrast - 1.0).abs() > f32::EPSILON
+                || (app.session.prefs.pdf_brightness - 1.0).abs() > f32::EPSILON;
+            if adjusted
+                && ui
+                    .add_sized(
+                        vec2(120.0, ROW_HEIGHT),
+                        egui::Button::new(RichText::new("Reset contrast").color(t.text)),
+                    )
+                    .on_hover_text("Sets contrast and brightness back to 100%.")
+                    .clicked()
+            {
+                run(
+                    app,
+                    "prefs.setStudy",
+                    json!({ "pdf_contrast": 1.0, "pdf_brightness": 1.0 }),
+                );
+            }
+        });
+}
 // ---------------------------------------------------------------------------------------------
 // Flashcards window
 // ---------------------------------------------------------------------------------------------
@@ -727,6 +899,9 @@ enum PaletteAction {
     ToggleFingerDrawing,
     TogglePdfDark,
     FindInNotebook,
+    ReadPageText,
+    ReadAllText,
+    StopReadingText,
 }
 
 const PALETTE_ACTIONS: &[(PaletteAction, &str, &str)] = &[
@@ -745,6 +920,9 @@ const PALETTE_ACTIONS: &[(PaletteAction, &str, &str)] = &[
         "Find in notebook",
         "Cmd/Ctrl+F",
     ),
+    (PaletteAction::ReadPageText, "Read text on this page", ""),
+    (PaletteAction::ReadAllText, "Read text on all pages", ""),
+    (PaletteAction::StopReadingText, "Stop reading text", ""),
     (PaletteAction::ToggleTheme, "Switch light or dark theme", ""),
     (
         PaletteAction::ToggleLeftHanded,
@@ -764,43 +942,6 @@ fn matches_query(label: &str, query: &str) -> bool {
     q.is_empty()
         || q.split_whitespace()
             .all(|w| label.to_lowercase().contains(w))
-}
-
-/// `(page index, snippet)` for text boxes containing `query` (case-insensitive).
-fn find_in_notebook(app: &DrawCraftApp, query: &str) -> Vec<(usize, String)> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return Vec::new();
-    }
-    let doc = &app.session.doc;
-    let active = doc.active_page_index();
-    let mut out = Vec::new();
-    for (idx, page) in doc.pages.iter().enumerate() {
-        // The active page's live content lives in the document's top-level fields.
-        let texts = if idx == active {
-            &doc.texts
-        } else {
-            &page.texts
-        };
-        for item in texts {
-            let lower = item.text.to_lowercase();
-            if let Some(at) = lower.find(&q) {
-                let start = item
-                    .text
-                    .char_indices()
-                    .map(|(i, _)| i)
-                    .rfind(|i| *i <= at.saturating_sub(20))
-                    .unwrap_or(0);
-                let snippet: String = item.text[start..].chars().take(60).collect();
-                out.push((idx, snippet.replace('\n', " ")));
-                if out.len() >= MAX_FIND_RESULTS {
-                    return out;
-                }
-                break;
-            }
-        }
-    }
-    out
 }
 
 fn run_palette_action(app: &mut DrawCraftApp, action: PaletteAction) {
@@ -823,7 +964,10 @@ fn run_palette_action(app: &mut DrawCraftApp, action: PaletteAction) {
         PaletteAction::FitWidth => fit_width(app),
         PaletteAction::StudyTape => toggle_tape_mode(app),
         PaletteAction::Flashcards => app.view.study.flashcards_open = true,
-        PaletteAction::FindInNotebook => open_palette(app, true),
+        PaletteAction::FindInNotebook => open_find(app),
+        PaletteAction::ReadPageText => read_page_text(app),
+        PaletteAction::ReadAllText => crate::text_reading::start(app),
+        PaletteAction::StopReadingText => crate::text_reading::stop(app),
         PaletteAction::ToggleTheme => {
             let next = match app.session.prefs.theme {
                 drawcraft_doc::UiTheme::Dark => drawcraft_doc::UiTheme::Light,
@@ -840,30 +984,20 @@ fn run_palette_action(app: &mut DrawCraftApp, action: PaletteAction) {
             run(app, "prefs.setStudy", json!({ "finger_drawing": v }));
         }
         PaletteAction::TogglePdfDark => {
-            let v = !app.session.prefs.pdf_dark_mode;
+            let v = app.session.prefs.effective_pdf_filter() != PdfFilter::Dark;
             run(app, "prefs.setStudy", json!({ "pdf_dark_mode": v }));
         }
     }
 }
 
-enum PaletteRow {
-    Action(PaletteAction, &'static str, &'static str),
-    Page(usize, String),
-}
+type PaletteRow = (PaletteAction, &'static str, &'static str);
 
 fn palette_rows(app: &DrawCraftApp) -> Vec<PaletteRow> {
-    let s = &app.view.study;
-    if s.palette_find {
-        return find_in_notebook(app, &s.palette_query)
-            .into_iter()
-            .map(|(page, snippet)| PaletteRow::Page(page, snippet))
-            .collect();
-    }
     PALETTE_ACTIONS
         .iter()
-        .filter(|(_, label, _)| matches_query(label, &s.palette_query))
+        .filter(|(_, label, _)| matches_query(label, &app.view.study.palette_query))
         .take(MAX_PALETTE_ROWS)
-        .map(|(a, label, hint)| PaletteRow::Action(*a, label, hint))
+        .copied()
         .collect()
 }
 
@@ -887,7 +1021,6 @@ fn draw_palette(app: &mut DrawCraftApp, ctx: &egui::Context, t: &Tokens) {
     s.palette_selected = s.palette_selected.min(rows.len().saturating_sub(1));
     let mut chosen: Option<usize> = enter.then_some(s.palette_selected);
     let mut close = escape;
-    let find = s.palette_find;
     let mut query = std::mem::take(&mut s.palette_query);
     let selected = s.palette_selected;
     let want_focus = std::mem::take(&mut s.palette_focus);
@@ -905,31 +1038,16 @@ fn draw_palette(app: &mut DrawCraftApp, ctx: &egui::Context, t: &Tokens) {
                     ui.set_width(440.0_f32.min(ctx.content_rect().width() - 32.0));
                     let edit = ui.add_sized(
                         vec2(ui.available_width(), ROW_HEIGHT),
-                        egui::TextEdit::singleline(&mut query).hint_text(if find {
-                            "Find text in this notebook"
-                        } else {
-                            "Type a command"
-                        }),
+                        egui::TextEdit::singleline(&mut query).hint_text("Type a command"),
                     );
                     if want_focus {
                         edit.request_focus();
                     }
                     ui.add_space(4.0);
                     if rows.is_empty() {
-                        ui.label(
-                            RichText::new(if find && query.trim().is_empty() {
-                                "Start typing to search every page."
-                            } else {
-                                "Nothing matches."
-                            })
-                            .color(t.text_muted),
-                        );
+                        ui.label(RichText::new("Nothing matches.").color(t.text_muted));
                     }
-                    for (idx, row) in rows.iter().enumerate() {
-                        let (label, hint) = match row {
-                            PaletteRow::Action(_, l, h) => ((*l).to_string(), (*h).to_string()),
-                            PaletteRow::Page(p, snip) => (snip.clone(), format!("Page {}", p + 1)),
-                        };
+                    for (idx, &(_, label, hint)) in rows.iter().enumerate() {
                         let (rect, resp) = ui.allocate_exact_size(
                             vec2(ui.available_width(), ROW_HEIGHT),
                             egui::Sense::click(),
@@ -961,21 +1079,12 @@ fn draw_palette(app: &mut DrawCraftApp, ctx: &egui::Context, t: &Tokens) {
 
     app.view.study.palette_query = query;
     if let Some(idx) = chosen
-        && let Some(row) = rows.get(idx)
+        && let Some(&(action, _, _)) = rows.get(idx)
     {
-        close = true;
-        match row {
-            PaletteRow::Action(action, _, _) => {
-                let action = *action;
-                // Leave the palette first so actions that reopen it (Find) take effect.
-                app.view.study.palette_open = false;
-                run_palette_action(app, action);
-                close = !app.view.study.palette_open;
-            }
-            PaletteRow::Page(page, _) => {
-                run(app, "page.select", json!({ "index": page }));
-            }
-        }
+        // Leave the palette first so an action that opens something else takes effect.
+        app.view.study.palette_open = false;
+        run_palette_action(app, action);
+        close = false;
     }
     if close {
         app.view.study.palette_open = false;
@@ -1153,7 +1262,15 @@ fn draw_exit_focus(app: &mut DrawCraftApp, ctx: &egui::Context, t: &Tokens) {
 /// Draws the flashcard window and command palette on top of the editor.
 pub(crate) fn show_overlays(app: &mut DrawCraftApp, ctx: &egui::Context) {
     let t = Tokens::for_theme(app.session.prefs.theme);
-    crate::pdf_view::set_pdf_dark(ctx, app.session.prefs.pdf_dark_mode);
+    crate::pdf_view::set_pdf_look(
+        ctx,
+        crate::pdf_view::PageLook {
+            filter: app.session.prefs.effective_pdf_filter(),
+            strength: app.session.prefs.pdf_filter_strength,
+            contrast: app.session.prefs.pdf_contrast,
+            brightness: app.session.prefs.pdf_brightness,
+        },
+    );
     crate::icons::set_touch_ui(ctx, app.view.study.touch_ui);
     if ctx.input(|i| {
         i.events
@@ -1176,6 +1293,209 @@ pub(crate) fn show_overlays(app: &mut DrawCraftApp, ctx: &egui::Context) {
     }
     if app.view.study.palette_open {
         draw_palette(app, ctx, &t);
+    }
+}
+
+#[cfg(test)]
+mod ocr_tests {
+    use super::*;
+    use crate::PlatformHooks;
+    use drawcraft_doc::{Document, PageImage};
+    use drawcraft_engine::Session;
+    use drawcraft_ocr::{OcrError, OcrLine, OcrPage, Recognizer};
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct TwoLines;
+
+    impl Recognizer for TwoLines {
+        fn recognize(&self, _: &[u8], width: u32, height: u32) -> Result<OcrPage, OcrError> {
+            let line = |t: &str| OcrLine {
+                text: t.to_string(),
+                rect: [0.0, 0.0, 10.0, 10.0],
+                words: Vec::new(),
+            };
+            Ok(OcrPage::from_lines(
+                width,
+                height,
+                vec![line("a"), line("b")],
+            ))
+        }
+    }
+
+    fn app_with_picture() -> DrawCraftApp {
+        let rgba = vec![255u8; 8 * 8 * 4];
+        let png = drawcraft_raster::png_encode(8, 8, &rgba).unwrap();
+        let mut doc = Document {
+            images: vec![Arc::new(PageImage {
+                width: 80.0,
+                height: 80.0,
+                pixel_width: 8,
+                pixel_height: 8,
+                png_bytes: Arc::new(png),
+                ..PageImage::default()
+            })],
+            ..Document::default()
+        };
+        doc.sync_active_to_pages();
+        DrawCraftApp::new(Session::new(doc), PlatformHooks::default())
+    }
+
+    #[test]
+    fn without_a_recognizer_the_status_line_explains_it_in_plain_words() {
+        let mut app = app_with_picture();
+        read_page_text(&mut app);
+        let status = app.view.study.status.clone().unwrap();
+        assert_eq!(status, "text recognition is not available on this device");
+    }
+
+    #[test]
+    fn reading_a_page_reports_the_number_of_lines_and_search_then_finds_them() {
+        let mut app = app_with_picture();
+        app.session.set_recognizer(Some(Arc::new(TwoLines)));
+        read_page_text(&mut app);
+        assert_eq!(
+            app.view.study.status.as_deref(),
+            Some("Read 2 lines of text on this page. Search can find them now.")
+        );
+        let hits = app
+            .session
+            .execute("search.notebook", &json!({"query": "b"}))
+            .unwrap();
+        assert_eq!(hits["hits"].as_array().unwrap().len(), 1);
+        assert_eq!(hits["hits"][0]["source"], "ocr");
+    }
+
+    type Started = std::rc::Rc<std::cell::RefCell<Vec<(u64, usize, u32, u32)>>>;
+    type Finished = std::rc::Rc<std::cell::RefCell<Vec<crate::OcrDone>>>;
+
+    /// An app whose host takes jobs (recorded in `started`) and hands back what is put in `finished`.
+    fn host_app() -> (DrawCraftApp, Started, Finished) {
+        let started: Started = Started::default();
+        let finished: Finished = Finished::default();
+        let (s, f) = (started.clone(), finished.clone());
+        let hooks = PlatformHooks {
+            ocr_start: Some(Box::new(move |id, rgba, w, h| {
+                s.borrow_mut().push((id, rgba.len(), w, h));
+            })),
+            ocr_poll: Some(Box::new(move || std::mem::take(&mut *f.borrow_mut()))),
+            ..PlatformHooks::default()
+        };
+        let mut doc = Document {
+            images: vec![Arc::new(PageImage {
+                png_bytes: Arc::new(
+                    drawcraft_raster::png_encode(8, 8, &vec![255u8; 8 * 8 * 4]).unwrap(),
+                ),
+                width: 80.0,
+                height: 80.0,
+                ..PageImage::default()
+            })],
+            ..Document::default()
+        };
+        doc.sync_active_to_pages();
+        (
+            DrawCraftApp::new(Session::new(doc), hooks),
+            started,
+            finished,
+        )
+    }
+
+    fn two_lines() -> OcrPage {
+        TwoLines.recognize(&[0; 4], 8, 8).unwrap()
+    }
+
+    #[test]
+    fn a_host_reads_the_page_in_the_background_and_the_result_is_taken_in_later() {
+        let (mut app, started, finished) = host_app();
+        read_page_text(&mut app);
+        assert_eq!(started.borrow().len(), 1);
+        let (id, len, w, h) = started.borrow()[0];
+        assert_eq!((len, w, h), (8 * 8 * 4, 8, 8));
+        assert!(app.view.ocr_pending.is_some());
+        assert!(
+            app.view
+                .study
+                .status
+                .as_deref()
+                .unwrap()
+                .starts_with("Reading text")
+        );
+
+        // A second request while one is running is refused, not queued.
+        read_page_text(&mut app);
+        assert_eq!(started.borrow().len(), 1);
+        assert_eq!(
+            app.view.study.status.as_deref(),
+            Some("Already reading a page. Please wait.")
+        );
+
+        // Nothing finished yet: still pending.
+        app.poll_ocr_results();
+        assert!(app.view.ocr_pending.is_some());
+
+        // A result for another job is ignored; the right one is stored and searchable.
+        finished.borrow_mut().push(crate::OcrDone {
+            id: id + 100,
+            result: Ok(two_lines()),
+        });
+        finished.borrow_mut().push(crate::OcrDone {
+            id,
+            result: Ok(two_lines()),
+        });
+        app.poll_ocr_results();
+        assert!(app.view.ocr_pending.is_none());
+        assert_eq!(
+            app.view.study.status.as_deref(),
+            Some("Read 2 lines of text on this page. Search can find them now.")
+        );
+        let hits = app
+            .session
+            .execute("search.notebook", &json!({"query": "b"}))
+            .unwrap();
+        assert_eq!(hits["hits"].as_array().unwrap().len(), 1);
+
+        // Reading the same page again is answered from the session.
+        read_page_text(&mut app);
+        assert_eq!(started.borrow().len(), 1);
+        assert!(
+            app.view
+                .study
+                .status
+                .as_deref()
+                .unwrap()
+                .starts_with("Read 2 lines")
+        );
+    }
+
+    #[test]
+    fn a_host_failure_is_shown_and_frees_the_slot() {
+        let (mut app, started, finished) = host_app();
+        read_page_text(&mut app);
+        let id = started.borrow()[0].0;
+        finished.borrow_mut().push(crate::OcrDone {
+            id,
+            result: Err("This browser cannot run text recognition.".to_string()),
+        });
+        app.poll_ocr_results();
+        assert!(app.view.ocr_pending.is_none());
+        assert_eq!(
+            app.view.study.status.as_deref(),
+            Some("This browser cannot run text recognition.")
+        );
+        read_page_text(&mut app);
+        assert_eq!(started.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_page_with_nothing_to_read_says_so() {
+        let mut app = DrawCraftApp::new(Session::default(), PlatformHooks::default());
+        app.session.set_recognizer(Some(Arc::new(TwoLines)));
+        read_page_text(&mut app);
+        let status = app.view.study.status.clone().unwrap();
+        assert!(
+            status.contains("no PDF background and no picture"),
+            "{status}"
+        );
     }
 }
 
@@ -1272,6 +1592,88 @@ mod tests {
         assert!((app.session.zoom - app.view.zoom).abs() < 1e-6);
     }
 
+    fn card_frame(
+        ctx: &egui::Context,
+        app: &mut DrawCraftApp,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        fn collect(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => {
+                    out.push((text.galley.text().to_string(), text.visual_bounding_rect()));
+                }
+                egui::epaint::Shape::Vec(items) => items.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 1400.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            let t = Tokens::for_theme(app.session.prefs.theme);
+            draw_pdf_filter_card(app, ui, &t);
+        });
+        let mut texts = Vec::new();
+        for clipped in &out.shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    #[test]
+    fn the_page_color_card_shows_contrast_and_brightness_and_resets_them() {
+        let mut app = app_with_canvas();
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = card_frame(&ctx, &mut app, Vec::new());
+        }
+        for label in ["PDF page colors", "Contrast", "Brightness", "Off", "Sepia"] {
+            assert!(texts.iter().any(|(s, _)| s == label), "missing {label}");
+        }
+        assert!(
+            !texts.iter().any(|(s, _)| s == "Reset contrast"),
+            "nothing to reset yet"
+        );
+
+        run(
+            &mut app,
+            "prefs.setStudy",
+            json!({ "pdf_contrast": 1.4, "pdf_brightness": 0.8 }),
+        );
+        for _ in 0..3 {
+            texts = card_frame(&ctx, &mut app, Vec::new());
+        }
+        let reset = texts
+            .iter()
+            .find(|(s, _)| s == "Reset contrast")
+            .map(|(_, r)| r.center())
+            .expect("reset shows once adjusted");
+        let events = vec![
+            egui::Event::PointerMoved(reset),
+            egui::Event::PointerButton {
+                pos: reset,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: reset,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = card_frame(&ctx, &mut app, events);
+        assert!((app.session.prefs.pdf_contrast - 1.0).abs() < 1e-6);
+        assert!((app.session.prefs.pdf_brightness - 1.0).abs() < 1e-6);
+    }
     #[test]
     fn notebook_search_covers_every_page_including_the_active_one() {
         let mut app = app_with_canvas();
@@ -1286,11 +1688,19 @@ mod tests {
             "text.insert",
             json!({ "text": "Photosynthesis and the Krebs cycle", "x": 40.0, "y": 40.0 }),
         );
-        let hits = find_in_notebook(&app, "KREBS");
-        let pages: Vec<usize> = hits.iter().map(|(p, _)| *p).collect();
-        assert_eq!(pages, vec![0, 1]);
-        assert!(find_in_notebook(&app, "   ").is_empty());
-        assert!(find_in_notebook(&app, "zzz-not-there").is_empty());
+        let mut search = |query: &str| {
+            app.session
+                .execute("search.notebook", &json!({ "query": query }))
+                .map(|found| {
+                    let hits = found["hits"].as_array().cloned().unwrap_or_default();
+                    hits.iter()
+                        .filter_map(|hit| hit["page"].as_u64())
+                        .collect::<Vec<u64>>()
+                })
+        };
+        assert_eq!(search("KREBS").unwrap(), vec![0, 1]);
+        assert!(search("   ").is_err(), "a blank query finds nothing");
+        assert!(search("zzz-not-there").unwrap().is_empty());
     }
 
     #[test]

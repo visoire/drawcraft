@@ -12,17 +12,25 @@
 
 pub mod export;
 pub mod pdf;
+mod pdf_annots;
 mod pdf_metadata;
 mod pdf_passthrough;
+pub mod pdf_text;
 mod pdf_writer;
 pub mod svg;
 pub mod window;
 
-pub use export::{export_notebook_pdf, export_notebook_pdf_pages, render_document_svg};
+pub use export::{
+    HiddenTextRun, PdfExport, PdfInkMode, export_notebook_pdf, export_notebook_pdf_pages,
+    export_notebook_pdf_pages_full, export_notebook_pdf_pages_with, render_document_svg,
+};
 pub use pdf::{
     PdfDocumentSummary, PdfError, PdfPageMetrics, PdfPageRenderer, RenderedPdfPage, inspect_pdf,
     pdf_pt_to_page_size, render_pdf_batch_exact_rgba, render_pdf_page_exact_rgba,
     render_pdf_page_png, render_pdf_page_rgba, with_pdf_renderer,
+};
+pub use pdf_annots::{
+    ANNOTATION_NAME_PREFIX, MAX_ANNOTATIONS_PER_PAGE, MAX_INK_POINTS_PER_ANNOTATION,
 };
 pub use window::{CacheError, PAGE_MARGIN, PageBitmap, PageWindowCache, window_pages};
 

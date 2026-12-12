@@ -17,6 +17,8 @@ use drawcraft_paint::{
 };
 use eframe::egui_wgpu::{self, CallbackResources, CallbackTrait, ScreenDescriptor};
 use eframe::wgpu::{self, util::DeviceExt};
+
+use crate::pdf_view::DisplayInk;
 use egui::{Color32, Rect};
 
 use crate::DrawCraftApp;
@@ -915,7 +917,7 @@ fn build_cached_scalable_stroke(
     let (theme, auto_contrast, paper_color) = color_key;
     let is_hl = stroke.pen.kind == PenKind::Highlighter;
     let mut render_pen = stroke.pen.clone();
-    render_pen.color = paper_color.resolve_ink_color(theme, auto_contrast, stroke.pen.color, is_hl);
+    render_pen.color = paper_color.display_ink_color(theme, auto_contrast, stroke.pen.color, is_hl);
     let nodes = evaluate_spine(&render_pen, &stroke.smoothed_points);
     let mesh = build_stroke_ribbon_scalable(&render_pen, &nodes);
     let packed_colors = pack_mesh_colors(&mesh, render_pen.kind == PenKind::Pencil);
@@ -2724,7 +2726,7 @@ pub(crate) fn paint_committed_strokes_gpu(
             }
             let mut display_pen = live.pen.clone();
             display_pen.color =
-                paper_color.resolve_ink_color(theme, auto_contrast, live.pen.color, true);
+                paper_color.display_ink_color(theme, auto_contrast, live.pen.color, true);
             let nodes = evaluate_spine(&display_pen, &preview);
             let mesh = build_stroke_ribbon_scalable(&display_pen, &nodes);
             if mesh.indices.is_empty() {

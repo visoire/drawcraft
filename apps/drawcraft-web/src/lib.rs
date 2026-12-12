@@ -17,6 +17,8 @@ mod web_files;
 #[cfg(target_arch = "wasm32")]
 mod web_live_sync;
 #[cfg(target_arch = "wasm32")]
+mod web_ocr;
+#[cfg(target_arch = "wasm32")]
 mod web_storage;
 #[cfg(target_arch = "wasm32")]
 mod web_stylus;
@@ -25,6 +27,7 @@ mod web_sync;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
+    use std::rc::Rc;
     use std::sync::{Arc, Mutex};
 
     use drawcraft_engine::Session;
@@ -32,7 +35,7 @@ mod web {
     use wasm_bindgen::prelude::wasm_bindgen;
     use wasm_bindgen::{JsCast, JsValue};
 
-    use super::{web_files, web_keyboard, web_storage, web_stylus, web_sync};
+    use super::{web_files, web_keyboard, web_ocr, web_storage, web_stylus, web_sync};
 
     /// Starts the DrawCraft web application on the specified HTML canvas and removes
     /// the loading overlay once initialization completes.
@@ -57,6 +60,7 @@ mod web {
         // Durable storage first (OPFS, else IndexedDB): the saved workspace must be loaded before the
         // session opens. A missing backend only disables saving; the app still starts.
         let (storage, cached) = web_storage::WebStorage::open_and_load().await;
+        let recognized_text = web_storage::load_recognized_text().await;
         web_keyboard::install();
         let touch_device = web_sys::window().is_some_and(|w| w.navigator().max_touch_points() > 0);
 
@@ -67,7 +71,10 @@ mod web {
                 canvas,
                 web_options,
                 Box::new(move |cc| {
-                    let session = Session::open_web_cache(cached.as_deref());
+                    let mut session = Session::open_web_cache(cached.as_deref());
+                    if let Some(json) = &recognized_text {
+                        session.load_recognized_text(json);
+                    }
                     let file_events: web_files::SharedFileEvents = Arc::new(Mutex::new(Vec::new()));
                     let ctx_slot: web_files::SharedEguiCtx =
                         Arc::new(Mutex::new(Some(cc.egui_ctx.clone())));
@@ -96,6 +103,9 @@ mod web {
                     let camera_events = Arc::clone(&file_events);
                     let camera_ctx = Arc::clone(&ctx_slot);
                     let poll_events = Arc::clone(&file_events);
+                    let ocr = Rc::new(web_ocr::WebOcr::new(Arc::clone(&ctx_slot)));
+                    let ocr_start = Rc::clone(&ocr);
+                    let ocr_poll = ocr;
                     web_files::install_clipboard_image_paste_listener(
                         Arc::clone(&file_events),
                         Arc::clone(&ctx_slot),
@@ -155,6 +165,11 @@ mod web {
                                 Vec::<AsyncFileEvent>::new()
                             }
                         })),
+                        ocr_start: Some(Box::new(move |id, rgba, width, height| {
+                            ocr_start.start(id, rgba, width, height);
+                        })),
+                        ocr_poll: Some(Box::new(move || ocr_poll.drain())),
+                        save_recognized_text: Some(Box::new(web_storage::recognized_text_writer())),
                         open_dropped_file: Some(Box::new(move |file| {
                             web_files::handle_dropped_file(
                                 file,

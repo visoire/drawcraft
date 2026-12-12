@@ -15,6 +15,7 @@ members = [
     # L3 Format & Compositor
     "crates/format",
     "crates/compose",
+    "crates/ocr",
     # L4 Storage & Sync runtime
     "crates/storage",
     "crates/sync",
@@ -23,6 +24,7 @@ members = [
     # L6 Web UI shell (Web-first fast workspace; desktop/CLI/FFI excluded from default builds)
     "crates/ui",
     "apps/drawcraft-web",
+    "apps/drawcraft-ocr-web",
     # Native shells
     "apps/drawcraft",
     "apps/drawcraft-cli",
@@ -34,7 +36,7 @@ members = [
 exclude = ["crates/ffi"]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -54,6 +56,7 @@ drawcraft-paint = { path = "crates/paint" }
 drawcraft-sync-protocol = { path = "crates/sync-protocol" }
 drawcraft-format = { path = "crates/format" }
 drawcraft-compose = { path = "crates/compose" }
+drawcraft-ocr = { path = "crates/ocr" }
 drawcraft-storage = { path = "crates/storage" }
 drawcraft-sync = { path = "crates/sync" }
 drawcraft-engine = { path = "crates/engine" }
@@ -77,6 +80,9 @@ egui = { version = "0.37", default-features = false, features = ["default_fonts"
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 winit = { version = "0.30", default-features = false, features = ["wayland-dlopen", "wayland-csd-adwaita"] }
 hayro = "0.9"
+# Text recognition (MIT OR Apache-2.0). Only the optional `ocrs` feature of `drawcraft-ocr` uses them.
+ocrs = "0.14"
+rten = "0.28"
 # Vector page images: no text or raster-image features, so no new crates (all already in the lockfile).
 resvg = { version = "0.45.1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico", "webp", "gif", "tiff", "tga", "pnm", "qoi"] }

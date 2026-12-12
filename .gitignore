@@ -20,3 +20,5 @@ desktop.ini
 # Local scratch
 /demo*.png
 /scratch/
+# Recognition model files copied in by xtask for local web runs (data under CC BY-SA 4.0, never committed)
+/apps/drawcraft-web/models/

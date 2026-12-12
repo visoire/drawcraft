@@ -264,9 +264,10 @@ fn command_and_params_for_pages(
     kind: FileDialogKind,
     path: &str,
     pages: Option<&[usize]>,
+    pdf_annotations: bool,
 ) -> (&'static str, serde_json::Value) {
     let cmd = command_for_kind(kind);
-    let params = match (kind, pages) {
+    let mut params = match (kind, pages) {
         (FileDialogKind::Pdf | FileDialogKind::Dcraft, Some(list)) if !list.is_empty() => {
             json!({ "path": path, "pages": list })
         }
@@ -275,19 +276,59 @@ fn command_and_params_for_pages(
         }
         _ => json!({ "path": path }),
     };
+    if kind == FileDialogKind::Pdf
+        && pdf_annotations
+        && let Some(obj) = params.as_object_mut()
+    {
+        obj.insert("pdf_mode".to_owned(), json!("annotations"));
+    }
     (cmd, params)
+}
+
+/// Adds a note to the export status when strokes of an annotation export stayed in the page
+/// drawing, so the person knows why some strokes are not editable in another PDF app.
+fn note_flattened_pages(app: &mut DrawCraftApp, flattened: &[usize]) {
+    if flattened.is_empty() {
+        return;
+    }
+    let pages = flattened
+        .iter()
+        .take(8)
+        .map(|p| (p + 1).to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = if flattened.len() > 8 { ", ..." } else { "" };
+    let note = format!(
+        "Strokes on page {pages}{more} could not be kept as annotations and are drawn into the page."
+    );
+    let status = app.session.last_export_status.take().unwrap_or_default();
+    app.session.last_export_status = Some(format!("{status} {note}").trim().to_string());
+}
+
+/// Page numbers a command result lists under `flattenedPages` (0-based).
+fn flattened_pages_of(result: &serde_json::Value) -> Vec<usize> {
+    result
+        .get("flattenedPages")
+        .and_then(serde_json::Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|v| v.as_u64().and_then(|n| usize::try_from(n).ok()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn export_bytes_for_pages(
     session: &mut drawcraft_engine::Session,
     kind: FileDialogKind,
     pages: Option<&[usize]>,
-) -> Result<Vec<u8>, drawcraft_engine::EngineError> {
-    match kind {
-        FileDialogKind::Pdf => match pages {
-            Some(list) if !list.is_empty() => session.export_pdf_bytes_for_pages(Some(list)),
-            _ => session.export_pdf_bytes(),
-        },
+    pdf_annotations: bool,
+) -> Result<(Vec<u8>, Vec<usize>), drawcraft_engine::EngineError> {
+    let bytes = match kind {
+        FileDialogKind::Pdf => {
+            let selected = pages.filter(|list| !list.is_empty());
+            return session.export_pdf_bytes_with_mode(selected, pdf_annotations);
+        }
         FileDialogKind::Svg => {
             session.export_svg_bytes(pages.and_then(|list| list.first().copied()))
         }
@@ -299,7 +340,8 @@ fn export_bytes_for_pages(
             _ => session.save_notebook_bytes(),
         },
         FileDialogKind::Package => session.export_package_bytes(),
-    }
+    }?;
+    Ok((bytes, Vec::new()))
 }
 
 fn set_export_error(app: &mut DrawCraftApp, err: impl std::fmt::Display) -> bool {
@@ -325,12 +367,18 @@ fn export_pages_separately(app: &mut DrawCraftApp, kind: FileDialogKind, pages: 
             app.view.export_feedback = Some((false, msg));
             return false;
         };
+        let mut flattened = Vec::new();
         for (order_idx, &page_idx) in pages.iter().enumerate() {
             let path = numbered_export_path(&base_path, order_idx, page_idx, kind.extension());
-            let (cmd, params) =
-                command_and_params_for_pages(kind, &path.to_string_lossy(), Some(&[page_idx]));
-            if let Err(err) = app.session.execute(cmd, &params) {
-                return set_export_error(app, err);
+            let (cmd, params) = command_and_params_for_pages(
+                kind,
+                &path.to_string_lossy(),
+                Some(&[page_idx]),
+                app.view.export_pdf_annotations,
+            );
+            match app.session.execute(cmd, &params) {
+                Ok(result) => flattened.extend(flattened_pages_of(&result)),
+                Err(err) => return set_export_error(app, err),
             }
         }
         app.session.last_export_status = Some(format!(
@@ -338,17 +386,27 @@ fn export_pages_separately(app: &mut DrawCraftApp, kind: FileDialogKind, pages: 
             pages.len(),
             kind.extension()
         ));
+        note_flattened_pages(app, &flattened);
         app.view.export_feedback = None;
         return true;
     }
 
     if app.hooks.save_bytes_dialog.is_some() {
+        let mut flattened = Vec::new();
         let mut prepared = Vec::with_capacity(pages.len());
         for (order_idx, &page_idx) in pages.iter().enumerate() {
             let file_name =
                 numbered_export_filename(&title_stem, order_idx, page_idx, kind.extension());
-            match export_bytes_for_pages(&mut app.session, kind, Some(&[page_idx])) {
-                Ok(bytes) => prepared.push((file_name, bytes)),
+            match export_bytes_for_pages(
+                &mut app.session,
+                kind,
+                Some(&[page_idx]),
+                app.view.export_pdf_annotations,
+            ) {
+                Ok((bytes, flat)) => {
+                    flattened.extend(flat);
+                    prepared.push((file_name, bytes));
+                }
                 Err(err) => return set_export_error(app, err),
             }
         }
@@ -362,16 +420,24 @@ fn export_pages_separately(app: &mut DrawCraftApp, kind: FileDialogKind, pages: 
             pages.len(),
             kind.extension()
         ));
+        note_flattened_pages(app, &flattened);
         app.view.export_feedback = None;
         return true;
     }
 
     let base_stem = export_target_with_ext(&app.view.export_path_stem, "");
+    let mut flattened = Vec::new();
     for (order_idx, &page_idx) in pages.iter().enumerate() {
         let path = numbered_export_filename(&base_stem, order_idx, page_idx, kind.extension());
-        let (cmd, params) = command_and_params_for_pages(kind, &path, Some(&[page_idx]));
-        if let Err(err) = app.session.execute(cmd, &params) {
-            return set_export_error(app, err);
+        let (cmd, params) = command_and_params_for_pages(
+            kind,
+            &path,
+            Some(&[page_idx]),
+            app.view.export_pdf_annotations,
+        );
+        match app.session.execute(cmd, &params) {
+            Ok(result) => flattened.extend(flattened_pages_of(&result)),
+            Err(err) => return set_export_error(app, err),
         }
     }
     app.session.last_export_status = Some(format!(
@@ -379,6 +445,7 @@ fn export_pages_separately(app: &mut DrawCraftApp, kind: FileDialogKind, pages: 
         pages.len(),
         kind.extension()
     ));
+    note_flattened_pages(app, &flattened);
     app.view.export_feedback = None;
     true
 }
@@ -430,19 +497,30 @@ fn trigger_export_or_save(app: &mut DrawCraftApp, kind: FileDialogKind) -> bool 
             app.view.export_feedback = Some((false, msg));
             return false;
         };
-        let (cmd, params) =
-            command_and_params_for_pages(kind, &path.to_string_lossy(), target_pages.as_deref());
-        if let Err(err) = app.session.execute(cmd, &params) {
-            return set_export_error(app, err);
+        let (cmd, params) = command_and_params_for_pages(
+            kind,
+            &path.to_string_lossy(),
+            target_pages.as_deref(),
+            app.view.export_pdf_annotations,
+        );
+        match app.session.execute(cmd, &params) {
+            Ok(result) => note_flattened_pages(app, &flattened_pages_of(&result)),
+            Err(err) => return set_export_error(app, err),
         }
         app.view.export_feedback = None;
         return true;
     }
 
     if app.hooks.save_bytes_dialog.is_some() {
-        let bytes_res = export_bytes_for_pages(&mut app.session, kind, target_pages.as_deref());
+        let bytes_res = export_bytes_for_pages(
+            &mut app.session,
+            kind,
+            target_pages.as_deref(),
+            app.view.export_pdf_annotations,
+        );
         return match bytes_res {
-            Ok(bytes) => {
+            Ok((bytes, flattened)) => {
+                note_flattened_pages(app, &flattened);
                 if let Some(save_bytes) = app.hooks.save_bytes_dialog.as_mut() {
                     save_bytes(kind, &default_name, bytes);
                 }
@@ -454,9 +532,15 @@ fn trigger_export_or_save(app: &mut DrawCraftApp, kind: FileDialogKind) -> bool 
     }
 
     let path = export_target_with_ext(&app.view.export_path_stem, kind.extension());
-    let (cmd, params) = command_and_params_for_pages(kind, &path, target_pages.as_deref());
-    if let Err(err) = app.session.execute(cmd, &params) {
-        return set_export_error(app, err);
+    let (cmd, params) = command_and_params_for_pages(
+        kind,
+        &path,
+        target_pages.as_deref(),
+        app.view.export_pdf_annotations,
+    );
+    match app.session.execute(cmd, &params) {
+        Ok(result) => note_flattened_pages(app, &flattened_pages_of(&result)),
+        Err(err) => return set_export_error(app, err),
     }
     app.view.export_feedback = None;
     true
@@ -579,6 +663,34 @@ fn draw_page_scope_options(
                 "Combine exported pages into a single file preserving selection order."
             };
             ui.add(egui::Label::new(RichText::new(hint).size(11.0).color(t.text_muted)).wrap());
+
+            if app.view.export_format == FileDialogKind::Pdf {
+                ui.add_space(4.0);
+                let mut keep = app.view.export_pdf_annotations;
+                let resp = ui
+                    .add(egui::Checkbox::new(
+                        &mut keep,
+                        RichText::new("Keep pen strokes as PDF annotations")
+                            .size(12.5)
+                            .color(t.text),
+                    ))
+                    .on_hover_text(
+                        "Other PDF apps can select, move and delete the strokes. Only pages copied from an imported PDF qualify.",
+                    );
+                if resp.changed() {
+                    app.view.export_pdf_annotations = keep;
+                }
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Pages copied from an imported PDF get editable ink annotations. All other pages, and strokes an annotation cannot hold, are drawn into the page as before.",
+                        )
+                        .size(11.0)
+                        .color(t.text_muted),
+                    )
+                    .wrap(),
+                );
+            }
         });
 }
 
@@ -858,6 +970,82 @@ mod tests {
         assert_eq!(calls[0].0, FileDialogKind::Png);
         assert!(calls[0].1.ends_with(".png"));
         assert!(calls[0].2 > 0);
+    }
+
+    #[test]
+    fn the_annotation_switch_reaches_the_pdf_export_and_flattened_pages_are_reported() {
+        let captured: Rc<RefCell<Vec<(FileDialogKind, usize)>>> = Rc::new(RefCell::new(Vec::new()));
+        let hook = Rc::clone(&captured);
+        let hooks = PlatformHooks {
+            save_bytes_dialog: Some(Box::new(move |kind, _, bytes| {
+                hook.borrow_mut().push((kind, bytes.len()));
+            })),
+            ..Default::default()
+        };
+        let mut session = Session::default();
+        {
+            let doc = std::sync::Arc::make_mut(&mut session.doc);
+            let id = doc.alloc_stroke_id();
+            let pts = vec![
+                drawcraft_doc::StrokeSample::from_xy_pressure(10.0, 10.0, 0.5),
+                drawcraft_doc::StrokeSample::from_xy_pressure(90.0, 40.0, 0.5),
+            ];
+            doc.strokes
+                .push(std::sync::Arc::new(drawcraft_doc::InkStroke::new(
+                    id,
+                    drawcraft_doc::PenSettings::fountain_pen(),
+                    pts.clone(),
+                    pts,
+                )));
+            doc.sync_active_to_pages();
+        }
+        let mut app = DrawCraftApp::new(session, hooks);
+        let ctx = egui::Context::default();
+        modal::open(&mut app, ActiveModal::Export);
+        let mut shapes = Vec::new();
+        for _ in 0..5 {
+            shapes = run_modal_frame(&ctx, &mut app, Vec::new());
+        }
+        assert!(!app.view.export_pdf_annotations, "off by default");
+        let switch = find_text_rects(&shapes, "Keep pen strokes as PDF annotations");
+        assert!(!switch.is_empty(), "the switch shows for PDF export");
+        let shapes = run_modal_frame(&ctx, &mut app, click_events(switch[0].0.center()));
+        assert!(app.view.export_pdf_annotations);
+
+        let export_rect = find_text_rects(&shapes, "Export")[0].0;
+        let _ = run_modal_frame(&ctx, &mut app, click_events(export_rect.center()));
+        assert_eq!(app.view.active_modal, None);
+        let calls = captured.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, FileDialogKind::Pdf);
+        assert!(calls[0].1 > 0);
+        let status = app.session.last_export_status.clone().unwrap_or_default();
+        assert!(
+            status.contains("could not be kept as annotations"),
+            "{status}"
+        );
+    }
+
+    #[test]
+    fn the_annotation_switch_adds_pdf_mode_to_the_pdf_command_only() {
+        let (cmd, params) = command_and_params_for_pages(FileDialogKind::Pdf, "a.pdf", None, true);
+        assert_eq!(
+            (cmd, params["pdf_mode"].as_str()),
+            ("export.pdf", Some("annotations"))
+        );
+        let (_, plain) = command_and_params_for_pages(FileDialogKind::Pdf, "a.pdf", None, false);
+        assert!(plain.get("pdf_mode").is_none());
+        let (_, png) = command_and_params_for_pages(FileDialogKind::Png, "a.png", None, true);
+        assert!(png.get("pdf_mode").is_none(), "only PDF takes the mode");
+        let (_, pages) =
+            command_and_params_for_pages(FileDialogKind::Pdf, "a.pdf", Some(&[2, 0]), true);
+        assert_eq!(pages["pages"], serde_json::json!([2, 0]));
+        assert_eq!(pages["pdf_mode"], "annotations");
+        assert_eq!(
+            flattened_pages_of(&serde_json::json!({"flattenedPages": [1, 4]})),
+            vec![1, 4]
+        );
+        assert!(flattened_pages_of(&serde_json::json!({})).is_empty());
     }
 
     #[test]

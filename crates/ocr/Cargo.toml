@@ -1,0 +1,25 @@
+[package]
+name = "drawcraft-ocr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Text recognition for scanned pages and images: types, limits, model checks and an optional ocrs backend"
+
+[features]
+default = []
+# Enables the recognizer backed by the `ocrs` and `rten` crates. Left off for the main web bundle:
+# the web build runs it from a separate, lazily loaded module.
+ocrs = ["dep:ocrs", "dep:rten"]
+
+[dependencies]
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+ocrs = { workspace = true, optional = true }
+rten = { workspace = true, optional = true }
+
+[dev-dependencies]
+image.workspace = true
+
+[lints]
+workspace = true

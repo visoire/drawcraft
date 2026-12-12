@@ -6,7 +6,7 @@
  * - Never intercepts cross-origin requests (sync servers keep their own credentials).
  * Bump CACHE_VERSION on every release so old caches are removed.
  */
-const CACHE_VERSION = 'drawcraft-shell-v2';
+const CACHE_VERSION = 'drawcraft-shell-v4';
 const PRECACHE = [
   './',
   'index.html',
@@ -38,7 +38,8 @@ self.addEventListener('activate', (event) => {
 });
 
 function isStaticAsset(url) {
-  return /\/icons\/|\/manifest\.webmanifest$|\/storage_adapter\.js$/.test(url.pathname);
+  // The recognition models are 12 MB of data that never changes under the same name: cache first.
+  return /\/icons\/|\/models\/ocr\/|\/manifest\.webmanifest$|\/storage_adapter\.js$/.test(url.pathname);
 }
 
 self.addEventListener('fetch', (event) => {

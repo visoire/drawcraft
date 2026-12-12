@@ -632,6 +632,8 @@ fn draw_active_section_content(
                 crate::study_ui::draw_study_prefs_card(app, ui, t);
                 ui.add_space(10.0);
                 crate::inspector::draw_app_scale_card(app, ui, t);
+                ui.add_space(10.0);
+                crate::study_ui::draw_pdf_filter_card(app, ui, t);
             }
             ProfileSection::Pen => {
                 let kind = app.session.active_pen_kind();
@@ -731,6 +733,8 @@ fn draw_active_section_content(
                 crate::study_ui::draw_study_prefs_card(app, ui, t);
                 ui.add_space(10.0);
                 crate::inspector::draw_app_scale_card(app, ui, t);
+                ui.add_space(10.0);
+                crate::study_ui::draw_pdf_filter_card(app, ui, t);
             }
             SignedOutProfileSection::Pen => {
                 let kind = app.session.active_pen_kind();

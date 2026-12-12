@@ -15,8 +15,14 @@ Installable offline PWA for iPadOS Safari, Android tablets and desktop browsers,
 - OPFS / IndexedDB persistence with durable-write acknowledgment; Light and Dark themes.
 
 ## v1.1.0 (shipped)
-- Self-hosted sync server with three-way merge and live sync (done, see Phase 2).
-- Groups and draw order, vector (SVG) images, PDF export that keeps the source pages, export scopes, scribble to erase, sticker packs (done).
+- Self-hosted sync server with three-way merge and live sync (see Phase 2).
+- Groups and draw order, vector (SVG) images, PDF export that keeps the source pages, export scopes, scribble to erase, sticker packs.
+
+## v1.2.0 (shipped)
+- Search in notebook text and PDF pages; text recognition (OCR) for printed text in scanned pages and images; PDF export with editable ink annotations and with recognized text as invisible text; PDF reading filters (dark, OLED black, sepia, contrast, brightness).
+- Open from this release: model files for the public web build, iPad speed measurement of text recognition.
+
+## Next (v1.3)
 - Floating tool-options bar, lasso filters, eraser sub-modes, page-sidebar outline and bookmark tabs, scroll direction, toolbar customization.
 - Real hardware verification on iPad with Apple Pencil and Magic Keyboard.
 

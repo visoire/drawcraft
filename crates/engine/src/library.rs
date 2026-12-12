@@ -718,11 +718,14 @@ impl Session {
 
     /// Deletes all Trash entries cleanly from memory and disk.
     pub(crate) fn clear_trash_persisted(&mut self) {
+        let mut removed = Vec::new();
         for entry in self.trashed_notebooks.drain(..) {
             if let Some(path) = entry.path.as_ref() {
                 let _ = fs::remove_file(path);
             }
+            removed.push(entry.doc);
         }
+        self.forget_recognized_text(&removed);
         if let Some(dir) = self.library.dir.as_ref() {
             let trash_dir = dir.join(TRASH_DIR);
             if trash_dir.is_dir() {
@@ -806,16 +809,19 @@ impl Session {
     pub(crate) fn cleanup_expired_trash(&mut self) {
         let now_ms = unix_now_ms();
         let mut keep = Vec::with_capacity(self.trashed_notebooks.len());
+        let mut removed = Vec::new();
         for entry in self.trashed_notebooks.drain(..) {
             if now_ms.saturating_sub(entry.deleted_at_ms) >= TRASH_RETENTION_MS {
                 if let Some(path) = entry.path.as_ref() {
                     let _ = fs::remove_file(path);
                 }
+                removed.push(entry.doc);
             } else {
                 keep.push(entry);
             }
         }
         self.trashed_notebooks = keep;
+        self.forget_recognized_text(&removed);
     }
 }
 

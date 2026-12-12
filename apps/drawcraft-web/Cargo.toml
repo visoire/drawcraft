@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 drawcraft-engine.workspace = true
+drawcraft-ocr.workspace = true
 drawcraft-storage.workspace = true
 drawcraft-sync.workspace = true
 drawcraft-sync-protocol.workspace = true
@@ -51,7 +52,9 @@ web-sys = { version = "0.3", features = [
     "HtmlAnchorElement",
     "HtmlCanvasElement",
     "HtmlInputElement",
+    "ErrorEvent",
     "KeyboardEvent",
+    "MessageEvent",
     "MouseEvent",
     "Navigator",
     "PointerEvent",
@@ -67,6 +70,9 @@ web-sys = { version = "0.3", features = [
     "VisibilityState",
     "WheelEvent",
     "Window",
+    "Worker",
+    "WorkerOptions",
+    "WorkerType",
     "console",
 ] }
 
