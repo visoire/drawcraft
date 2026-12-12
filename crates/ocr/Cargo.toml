@@ -9,7 +9,7 @@ description = "Text recognition for scanned pages and images: types, limits, mod
 default = []
 # Enables the recognizer backed by the `ocrs` and `rten` crates. Left off for the main web bundle:
 # the web build runs it from a separate, lazily loaded module.
-ocrs = ["dep:ocrs", "dep:rten"]
+ocrs = ["dep:ocrs", "dep:rten", "dep:rten-imageproc", "dep:rten-tensor"]
 
 [dependencies]
 serde.workspace = true
@@ -17,6 +17,8 @@ sha2.workspace = true
 thiserror.workspace = true
 ocrs = { workspace = true, optional = true }
 rten = { workspace = true, optional = true }
+rten-imageproc = { workspace = true, optional = true }
+rten-tensor = { workspace = true, optional = true }
 
 [dev-dependencies]
 image.workspace = true

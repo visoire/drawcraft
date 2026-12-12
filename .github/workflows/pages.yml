@@ -27,7 +27,22 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: trunk
+      # Text recognition models: data under CC BY-SA 4.0 (docs/THIRD_PARTY_MODELS.md), not kept in
+      # the repository. Fetched from a pinned revision and checked before they are published.
+      - name: Fetch recognition models
+        run: |
+          mkdir -p "$RUNNER_TEMP/ocr-models"
+          cd "$RUNNER_TEMP/ocr-models"
+          base=https://huggingface.co/robertknight/ocrs/resolve/df0edd170279
+          curl --fail --silent --show-error --location --retry 3 "$base/text-detection-ssfbcj81.onnx" -o text-detection.onnx
+          curl --fail --silent --show-error --location --retry 3 "$base/text-rec-checkpoint-s52qdbqt.onnx" -o text-recognition.onnx
+          sha256sum --check <<'SUMS'
+          c15df092060abe9417929b04eaf552b98946e15144036b3c83b09a3bf4d5d5a7  text-detection.onnx
+          3774cdfe8ba082a17c181d5ab0698f3ff2fd0def07cd2b9134faec9b1a191919  text-recognition.onnx
+          SUMS
       - name: Build
+        env:
+          DRAWCRAFT_OCR_MODELS: ${{ runner.temp }}/ocr-models
         run: cargo xtask web-build
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -54,15 +54,15 @@ pub struct ModelFile {
 /// The text detection model.
 pub const DETECTION_MODEL: ModelFile = ModelFile {
     name: "text-detection.onnx",
-    bytes: 2_499_479,
-    sha256: "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe",
+    bytes: 2_518_158,
+    sha256: "c15df092060abe9417929b04eaf552b98946e15144036b3c83b09a3bf4d5d5a7",
 };
 
 /// The text recognition model.
 pub const RECOGNITION_MODEL: ModelFile = ModelFile {
     name: "text-recognition.onnx",
-    bytes: 9_713_177,
-    sha256: "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5",
+    bytes: 9_713_787,
+    sha256: "3774cdfe8ba082a17c181d5ab0698f3ff2fd0def07cd2b9134faec9b1a191919",
 };
 
 /// Why recognition did not produce a result.

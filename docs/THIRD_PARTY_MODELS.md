@@ -3,10 +3,13 @@
 DrawCraft's text recognition (OCR) needs two machine-learning model files. They are **data**, not
 code: the program reads them at run time and never links them in.
 
-| File | Size (bytes) | SHA-256 |
-|---|---|---|
-| `text-detection.onnx` | 2,499,479 | `a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe` |
-| `text-recognition.onnx` | 9,713,177 | `86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5` |
+| File the program reads | Published as | Size (bytes) | SHA-256 |
+|---|---|---|---|
+| `text-detection.onnx` | `text-detection-ssfbcj81.onnx` | 2,518,158 | `c15df092060abe9417929b04eaf552b98946e15144036b3c83b09a3bf4d5d5a7` |
+| `text-recognition.onnx` | `text-rec-checkpoint-s52qdbqt.onnx` | 9,713,787 | `3774cdfe8ba082a17c181d5ab0698f3ff2fd0def07cd2b9134faec9b1a191919` |
+
+Both come from <https://huggingface.co/robertknight/ocrs>, revision `df0edd170279`. To use
+recognition on the desktop, save the two files under the names in the first column.
 
 The same size and hash are in `crates/ocr/src/lib.rs` (`DETECTION_MODEL`, `RECOGNITION_MODEL`).
 The program refuses a file whose size or hash differs.
@@ -16,13 +19,14 @@ The program refuses a file whose size or hash differs.
 - **Licence:** Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0),
   <https://creativecommons.org/licenses/by-sa/4.0/>.
 - **Credit:** Robert Knight, the `ocrs` project, <https://github.com/robertknight/ocrs>. Model
-  files published at <https://github.com/robertknight/ocrs-models>.
-- **Changes:** none. The files are used exactly as published ("Unmodified").
+  files published at <https://huggingface.co/robertknight/ocrs>.
+- **Changes:** the files are renamed; their contents are unmodified.
 - **Share-alike** applies to the model weights and to nothing else. The application code stays
   `MIT OR Apache-2.0`. Anyone who changes or retrains a model must publish the result under
   CC BY-SA 4.0.
-- Where a build ships the files (a desktop installer, the web host's cache), it must ship the
-  licence text next to them as `LICENSE-CC-BY-SA-4.0.txt` and name the credit above.
+- Where a build ships the files (a desktop installer, the web host), it must ship the licence text
+  next to them as `LICENSE-CC-BY-SA-4.0.txt` and name the credit above. Both are kept in
+  `docs/third-party/`, and `cargo xtask web` and `web-build` copy them next to the models.
 
 ## How the files are used
 
@@ -38,14 +42,15 @@ The program refuses a file whose size or hash differs.
 
 - **Operator decision (2026-12-11, in the planning conversation):** the models may be used as
   data under CC BY-SA 4.0 ("It is allowed ... Allow OCR").
-- **Provenance:** the files and their credit text were read from a local copy of a third-party
-  web build that already shipped them (`models/ocr/` with its own `ATTRIBUTION.md`). The size and
-  hash above match that copy. The upstream files were **not** downloaded.
-- **Comparison with upstream (2026-12-12):** the hashes above match **no** ONNX file that
-  <https://huggingface.co/robertknight/ocrs> has published (revision `df0edd170279`:
-  detection 2,518,158 bytes, `c15df092...`; recognition 9,713,787 bytes, `3774cdfe...`). Where the
-  local files come from is therefore unconfirmed. **Do not ship them.** A build that ships models
-  should use the upstream files and update the size and hash here and in `crates/ocr`.
+- **Operator approval (2026-12-12):** download these two files from the repository above, test
+  them and ship them with the web app. They are not stored in this repository; the deploy workflow
+  fetches them at build time and checks the hashes.
+- **Earlier files:** until 2026-12-12 the hashes of two other files were recorded here, read from a
+  local copy of a third-party web build. They matched nothing the author has published as ONNX, so
+  their origin is unconfirmed and they were never shipped.
+- **Cut-off value:** the published detection model scores blank paper between 0.17 and 0.2, so the
+  program counts a pixel as text from 0.5 on (the `ocrs` default is 0.2).
 - **Dependencies:** the runtime crates `ocrs` 0.14 and `rten` 0.28 and their 34 dependencies are
   all `MIT OR Apache-2.0` (checked with `cargo metadata`), inside the allowlist of `deny.toml`.
+  `rten-imageproc` and `rten-tensor` 0.28, two of those dependencies, are also used directly.
   They are used only when the `ocrs` feature of `drawcraft-ocr` is on.

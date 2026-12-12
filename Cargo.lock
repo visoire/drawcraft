@@ -986,6 +986,8 @@ dependencies = [
  "image",
  "ocrs",
  "rten",
+ "rten-imageproc",
+ "rten-tensor",
  "serde",
  "sha2",
  "thiserror 2.0.21",

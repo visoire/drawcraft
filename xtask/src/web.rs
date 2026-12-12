@@ -124,28 +124,42 @@ fn build_ocr_module(root: &Path) -> Result<(), String> {
             "trunk build of the text recognition module exited with {status}"
         ));
     }
-    prepare_models(&app_dir(root))
+    prepare_models(root)
 }
 
 /// Creates `models/ocr` next to the web app and copies the two model files into it when
 /// `DRAWCRAFT_OCR_MODELS` names a folder that has them. Without the files the web app still
 /// builds; text recognition then reports that the files are not available.
-fn prepare_models(app: &Path) -> Result<(), String> {
-    let target = app.join("models").join("ocr");
+fn prepare_models(root: &Path) -> Result<(), String> {
+    let target = app_dir(root).join("models").join("ocr");
     std::fs::create_dir_all(&target)
         .map_err(|e| format!("cannot create {}: {e}", target.display()))?;
     let Some(source) = std::env::var_os("DRAWCRAFT_OCR_MODELS").map(PathBuf::from) else {
         return Ok(());
     };
+    let mut copied = false;
     for name in ["text-detection.onnx", "text-recognition.onnx"] {
         let from = source.join(name);
         if from.is_file() {
-            std::fs::copy(&from, target.join(name))
-                .map_err(|e| format!("cannot copy {}: {e}", from.display()))?;
+            copy_file(&from, &target.join(name))?;
             println!("==> model file {name} copied for the web app");
+            copied = true;
+        }
+    }
+    // Where the models are served, their license and credit are served with them.
+    if copied {
+        let notes = root.join("docs").join("third-party");
+        for name in ["LICENSE-CC-BY-SA-4.0.txt", "OCR-MODELS-NOTICE.txt"] {
+            copy_file(&notes.join(name), &target.join(name))?;
         }
     }
     Ok(())
+}
+
+fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::copy(from, to)
+        .map(|_| ())
+        .map_err(|e| format!("cannot copy {}: {e}", from.display()))
 }
 
 fn trunk_in(app: &Path, args: &[&str]) -> Result<(), String> {

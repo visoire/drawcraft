@@ -1,11 +1,38 @@
 //! Recognizer backed by the `ocrs` crate and the `rten` model runtime.
 
-use ocrs::{ImageSource, OcrEngine, OcrEngineParams, TextItem};
+use ocrs::{ImageSource, OcrEngine, OcrEngineParams, OcrInput, TextItem};
+use rten_imageproc::{RetrievalMode, RotatedRect, find_contours, min_area_rect, simplify_polygon};
+use rten_tensor::prelude::*;
 
 use crate::{
     DETECTION_MODEL, ModelSource, OcrError, OcrLine, OcrPage, OcrWord, RECOGNITION_MODEL,
     Recognizer, prepare_image, verify_model,
 };
+
+/// Per-pixel score above which a pixel counts as text. `ocrs` uses 0.2, but the published
+/// detection model scores blank paper between 0.17 and 0.2, so that value marks whole pages.
+const TEXT_SCORE: f32 = 0.5;
+/// Pixels added on each side of a found word, and the smallest word kept (as `ocrs` does it).
+const WORD_MARGIN: f32 = 3.0;
+const MIN_WORD_AREA: f32 = 100.0;
+
+/// The boxes around the words of the page, from the detection model's per-pixel scores.
+fn detect_words(engine: &OcrEngine, input: &OcrInput) -> Result<Vec<RotatedRect>, OcrError> {
+    let scores = engine.detect_text_pixels(input).map_err(runtime)?;
+    let mask = scores.map(|score| *score > TEXT_SCORE);
+    Ok(find_contours(mask.view(), RetrievalMode::External)
+        .iter()
+        .filter_map(|outline| {
+            let points: Vec<_> = outline.iter().map(|p| p.to_f32()).collect();
+            let mut rect = min_area_rect(&simplify_polygon(&points, 2.0))?;
+            rect.resize(
+                rect.width() + 2.0 * WORD_MARGIN,
+                rect.height() + 2.0 * WORD_MARGIN,
+            );
+            (rect.area() >= MIN_WORD_AREA).then_some(rect)
+        })
+        .collect())
+}
 
 /// Reads printed text with the detection and recognition models.
 pub struct OcrsRecognizer {
@@ -61,7 +88,7 @@ impl Recognizer for OcrsRecognizer {
         let source = ImageSource::from_bytes(&prepared.rgb, (prepared.width, prepared.height))
             .map_err(runtime)?;
         let input = self.engine.prepare_input(source).map_err(runtime)?;
-        let words = self.engine.detect_words(&input).map_err(runtime)?;
+        let words = detect_words(&self.engine, &input)?;
         let lines = self.engine.find_text_lines(&input, &words);
         let recognized = self
             .engine
