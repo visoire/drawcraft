@@ -13,6 +13,7 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 - Text recognition in the web app: the same command runs in a web worker with a separate WebAssembly module (about 5 MB, loaded on first use, needs WebAssembly SIMD) and downloads the two model files from `models/ocr/` of the site on first use. The deployed site does not carry the model files yet, so it reports that they are not available; `cargo xtask web` and `web-build` copy them from the folder named by `DRAWCRAFT_OCR_MODELS`. A dense A4 page took about 37 seconds in a desktop Chromium; tablets will be slower. Not yet measured on an iPad.
 - The desktop app reads pages on its own thread, so the window stays responsive during text recognition.
 - Recognized text is kept on the device and is searchable again after a restart. It never goes into the notebook or to a sync server, and it is removed when the notebook is deleted for good.
+- Page thumbnails show ink in the same readable colors as the page when a reading filter is on.
 - Reading filters leave the pictures of a PDF page in their own colors. On scanned pages, where the picture is the page, the filter applies as before.
 - Search also finds flashcards that belong to a page, on both sides of the card.
 - "Read text on all pages" (command palette) reads every page that has a PDF background or a picture, one at a time, with its progress and a Stop button in a notice at the bottom of the canvas. The session keeps up to 500 read pages (was 32).

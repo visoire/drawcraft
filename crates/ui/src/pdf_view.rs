@@ -211,6 +211,33 @@ pub(crate) fn set_ink_filter(filter: PdfFilter) {
     INK_FILTER.with(|cell| cell.set(filter));
 }
 
+/// Sets the ink filter while one thumbnail is built and restores the previous one afterwards.
+pub(crate) struct InkFilterScope(PdfFilter);
+
+impl InkFilterScope {
+    /// The filter in force while this scope lives.
+    pub(crate) fn filter(&self) -> PdfFilter {
+        ink_filter()
+    }
+
+    /// The filter that applies to a page: only pages backed by a PDF are tinted.
+    pub(crate) fn for_page(ctx: &egui::Context, page_has_pdf: bool) -> Self {
+        let previous = ink_filter();
+        set_ink_filter(if page_has_pdf {
+            pdf_look(ctx).filter
+        } else {
+            PdfFilter::None
+        });
+        Self(previous)
+    }
+}
+
+impl Drop for InkFilterScope {
+    fn drop(&mut self) {
+        set_ink_filter(self.0);
+    }
+}
+
 /// The filter set by [`set_ink_filter`].
 pub(crate) fn ink_filter() -> PdfFilter {
     INK_FILTER.with(std::cell::Cell::get)
