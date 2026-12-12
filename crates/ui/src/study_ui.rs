@@ -23,7 +23,6 @@ const MIN_TAPE_DRAG_PX: f32 = 12.0;
 /// Smallest tape side in page points.
 const MIN_TAPE_PAGE_SIDE: f64 = 8.0;
 const MAX_PALETTE_ROWS: usize = 12;
-const MAX_FIND_RESULTS: usize = 50;
 const ROW_HEIGHT: f32 = 44.0;
 
 /// Which tab of the flashcard window is shown.
@@ -54,7 +53,6 @@ pub struct StudyUiState {
     answer_shown: bool,
     pub palette_open: bool,
     palette_query: String,
-    palette_find: bool,
     palette_selected: usize,
     palette_focus: bool,
     /// Single finger currently panning because Pencil-only mode keeps fingers from drawing.
@@ -106,7 +104,7 @@ pub fn detect_shortcut(i: &egui::InputState, in_editor: bool) -> Option<StudySho
 
 pub(crate) fn execute_shortcut(app: &mut DrawCraftApp, shortcut: StudyShortcut) {
     match shortcut {
-        StudyShortcut::CommandPalette => open_palette(app, false),
+        StudyShortcut::CommandPalette => open_palette(app),
         StudyShortcut::FindInNotebook => open_find(app),
         StudyShortcut::FitWidth => fit_width(app),
         StudyShortcut::FitPage => app.view.fit_requested = true,
@@ -120,10 +118,9 @@ fn open_find(app: &mut DrawCraftApp) {
     app.view.search.open();
 }
 
-fn open_palette(app: &mut DrawCraftApp, find: bool) {
+fn open_palette(app: &mut DrawCraftApp) {
     let s = &mut app.view.study;
     s.palette_open = true;
-    s.palette_find = find;
     s.palette_query.clear();
     s.palette_selected = 0;
     s.palette_focus = true;
@@ -947,43 +944,6 @@ fn matches_query(label: &str, query: &str) -> bool {
             .all(|w| label.to_lowercase().contains(w))
 }
 
-/// `(page index, snippet)` for text boxes containing `query` (case-insensitive).
-fn find_in_notebook(app: &DrawCraftApp, query: &str) -> Vec<(usize, String)> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return Vec::new();
-    }
-    let doc = &app.session.doc;
-    let active = doc.active_page_index();
-    let mut out = Vec::new();
-    for (idx, page) in doc.pages.iter().enumerate() {
-        // The active page's live content lives in the document's top-level fields.
-        let texts = if idx == active {
-            &doc.texts
-        } else {
-            &page.texts
-        };
-        for item in texts {
-            let lower = item.text.to_lowercase();
-            if let Some(at) = lower.find(&q) {
-                let start = item
-                    .text
-                    .char_indices()
-                    .map(|(i, _)| i)
-                    .rfind(|i| *i <= at.saturating_sub(20))
-                    .unwrap_or(0);
-                let snippet: String = item.text[start..].chars().take(60).collect();
-                out.push((idx, snippet.replace('\n', " ")));
-                if out.len() >= MAX_FIND_RESULTS {
-                    return out;
-                }
-                break;
-            }
-        }
-    }
-    out
-}
-
 fn run_palette_action(app: &mut DrawCraftApp, action: PaletteAction) {
     match action {
         PaletteAction::Undo => {
@@ -1030,24 +990,14 @@ fn run_palette_action(app: &mut DrawCraftApp, action: PaletteAction) {
     }
 }
 
-enum PaletteRow {
-    Action(PaletteAction, &'static str, &'static str),
-    Page(usize, String),
-}
+type PaletteRow = (PaletteAction, &'static str, &'static str);
 
 fn palette_rows(app: &DrawCraftApp) -> Vec<PaletteRow> {
-    let s = &app.view.study;
-    if s.palette_find {
-        return find_in_notebook(app, &s.palette_query)
-            .into_iter()
-            .map(|(page, snippet)| PaletteRow::Page(page, snippet))
-            .collect();
-    }
     PALETTE_ACTIONS
         .iter()
-        .filter(|(_, label, _)| matches_query(label, &s.palette_query))
+        .filter(|(_, label, _)| matches_query(label, &app.view.study.palette_query))
         .take(MAX_PALETTE_ROWS)
-        .map(|(a, label, hint)| PaletteRow::Action(*a, label, hint))
+        .copied()
         .collect()
 }
 
@@ -1071,7 +1021,6 @@ fn draw_palette(app: &mut DrawCraftApp, ctx: &egui::Context, t: &Tokens) {
     s.palette_selected = s.palette_selected.min(rows.len().saturating_sub(1));
     let mut chosen: Option<usize> = enter.then_some(s.palette_selected);
     let mut close = escape;
-    let find = s.palette_find;
     let mut query = std::mem::take(&mut s.palette_query);
     let selected = s.palette_selected;
     let want_focus = std::mem::take(&mut s.palette_focus);
@@ -1089,31 +1038,16 @@ fn draw_palette(app: &mut DrawCraftApp, ctx: &egui::Context, t: &Tokens) {
                     ui.set_width(440.0_f32.min(ctx.content_rect().width() - 32.0));
                     let edit = ui.add_sized(
                         vec2(ui.available_width(), ROW_HEIGHT),
-                        egui::TextEdit::singleline(&mut query).hint_text(if find {
-                            "Find text in this notebook"
-                        } else {
-                            "Type a command"
-                        }),
+                        egui::TextEdit::singleline(&mut query).hint_text("Type a command"),
                     );
                     if want_focus {
                         edit.request_focus();
                     }
                     ui.add_space(4.0);
                     if rows.is_empty() {
-                        ui.label(
-                            RichText::new(if find && query.trim().is_empty() {
-                                "Start typing to search every page."
-                            } else {
-                                "Nothing matches."
-                            })
-                            .color(t.text_muted),
-                        );
+                        ui.label(RichText::new("Nothing matches.").color(t.text_muted));
                     }
-                    for (idx, row) in rows.iter().enumerate() {
-                        let (label, hint) = match row {
-                            PaletteRow::Action(_, l, h) => ((*l).to_string(), (*h).to_string()),
-                            PaletteRow::Page(p, snip) => (snip.clone(), format!("Page {}", p + 1)),
-                        };
+                    for (idx, &(_, label, hint)) in rows.iter().enumerate() {
                         let (rect, resp) = ui.allocate_exact_size(
                             vec2(ui.available_width(), ROW_HEIGHT),
                             egui::Sense::click(),
@@ -1145,21 +1079,12 @@ fn draw_palette(app: &mut DrawCraftApp, ctx: &egui::Context, t: &Tokens) {
 
     app.view.study.palette_query = query;
     if let Some(idx) = chosen
-        && let Some(row) = rows.get(idx)
+        && let Some(&(action, _, _)) = rows.get(idx)
     {
-        close = true;
-        match row {
-            PaletteRow::Action(action, _, _) => {
-                let action = *action;
-                // Leave the palette first so actions that reopen it (Find) take effect.
-                app.view.study.palette_open = false;
-                run_palette_action(app, action);
-                close = !app.view.study.palette_open;
-            }
-            PaletteRow::Page(page, _) => {
-                run(app, "page.select", json!({ "index": page }));
-            }
-        }
+        // Leave the palette first so an action that opens something else takes effect.
+        app.view.study.palette_open = false;
+        run_palette_action(app, action);
+        close = false;
     }
     if close {
         app.view.study.palette_open = false;
@@ -1763,11 +1688,19 @@ mod tests {
             "text.insert",
             json!({ "text": "Photosynthesis and the Krebs cycle", "x": 40.0, "y": 40.0 }),
         );
-        let hits = find_in_notebook(&app, "KREBS");
-        let pages: Vec<usize> = hits.iter().map(|(p, _)| *p).collect();
-        assert_eq!(pages, vec![0, 1]);
-        assert!(find_in_notebook(&app, "   ").is_empty());
-        assert!(find_in_notebook(&app, "zzz-not-there").is_empty());
+        let mut search = |query: &str| {
+            app.session
+                .execute("search.notebook", &json!({ "query": query }))
+                .map(|found| {
+                    let hits = found["hits"].as_array().cloned().unwrap_or_default();
+                    hits.iter()
+                        .filter_map(|hit| hit["page"].as_u64())
+                        .collect::<Vec<u64>>()
+                })
+        };
+        assert_eq!(search("KREBS").unwrap(), vec![0, 1]);
+        assert!(search("   ").is_err(), "a blank query finds nothing");
+        assert!(search("zzz-not-there").unwrap().is_empty());
     }
 
     #[test]

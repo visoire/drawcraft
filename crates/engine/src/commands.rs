@@ -511,7 +511,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "search.notebook",
         label: "Search Notebook",
-        description: "Find text in notebook text items and PDF pages, a few pages per call; read-only",
+        description: "Find text in text boxes, PDF pages, recognized text and flashcards, a few pages per call; read-only",
     },
     CommandSpec {
         id: "ocr.status",

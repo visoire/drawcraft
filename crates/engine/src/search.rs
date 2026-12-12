@@ -1,6 +1,7 @@
 //! `search.notebook`: find text in the open notebook.
 //!
-//! Sources are the notebook's own text items and the text of PDF pages used as page backgrounds.
+//! Sources are the notebook's text items, the text of PDF pages used as page backgrounds, text
+//! recognized on scanned pages and pictures, and flashcards that belong to a page.
 //! The command is read-only. It looks at a few pages per call and returns where to continue, so a
 //! long PDF never blocks the caller. PDF text is a derived cache kept in the session only: it is
 //! never saved in the notebook and never synchronised.
@@ -91,8 +92,9 @@ impl SearchCache {
 #[serde(deny_unknown_fields)]
 struct SearchParams {
     query: String,
-    /// Any of `text`, `pdf` and `ocr`; all sources when missing. `ocr` searches only pages that
-    /// were read with `ocr.recognizePage`; a search never starts a recognition.
+    /// Any of `text`, `pdf`, `ocr` and `card`; all sources when missing. `ocr` searches only
+    /// pages that were read with `ocr.recognizePage`; a search never starts a recognition. `card`
+    /// searches both sides of flashcards that are linked to a page.
     sources: Option<Vec<String>>,
     case_sensitive: Option<bool>,
     from_page: Option<u32>,
@@ -208,6 +210,31 @@ fn push_text_hits(
                 "snippet": snippet(&item.text, at, needle.len()),
                 "rect": text_item_rect(item, page.width as f32),
             }));
+        }
+    }
+}
+
+/// Flashcards linked to this page. A card has no place on the page, so the hit has no rectangle.
+fn push_card_hits(
+    page_index: usize,
+    cards: &[drawcraft_doc::Flashcard],
+    needle: &[char],
+    case_sensitive: bool,
+    hits: &mut Vec<Value>,
+) {
+    let linked = cards
+        .iter()
+        .filter(|card| card.source_page.is_some_and(|p| p as usize == page_index));
+    for card in linked {
+        for side in [&card.front, &card.back] {
+            for at in find_all(&fold_text(side, case_sensitive), needle) {
+                hits.push(json!({
+                    "page": page_index,
+                    "source": "card",
+                    "snippet": snippet(side, at, needle.len()),
+                    "rect": Value::Null,
+                }));
+            }
         }
     }
 }
@@ -350,20 +377,22 @@ pub(crate) fn cmd_search_notebook(
     let Some(needle) = fold_query(&p.query, case_sensitive) else {
         return Err(invalid(id, "`query` must contain a non-blank character"));
     };
-    let (mut want_text, mut want_pdf, mut want_ocr) = (true, true, true);
+    let (mut want_text, mut want_pdf, mut want_ocr, mut want_card) = (true, true, true, true);
     if let Some(sources) = &p.sources {
         want_text = false;
         want_pdf = false;
         want_ocr = false;
+        want_card = false;
         for s in sources {
             match s.as_str() {
                 "text" => want_text = true,
                 "pdf" => want_pdf = true,
                 "ocr" => want_ocr = true,
+                "card" => want_card = true,
                 other => {
                     return Err(invalid(
                         id,
-                        format!("unknown source `{other}`; use text, pdf or ocr"),
+                        format!("unknown source `{other}`; use text, pdf, ocr or card"),
                     ));
                 }
             }
@@ -396,6 +425,15 @@ pub(crate) fn cmd_search_notebook(
         next = page_index + 1;
         if want_text {
             push_text_hits(page_index, page, &needle, case_sensitive, &mut hits);
+        }
+        if want_card {
+            push_card_hits(
+                page_index,
+                &session.doc.flashcards,
+                &needle,
+                case_sensitive,
+                &mut hits,
+            );
         }
         if want_pdf
             && let Some(backdrop) = page.pdf_backdrop
@@ -596,6 +634,31 @@ pub(crate) mod tests {
             .as_bytes(),
         );
         out
+    }
+
+    #[test]
+    fn flashcards_of_a_page_are_found_on_that_page() {
+        let mut s = session_with_texts(&[&["plain"], &["other"]]);
+        for (front, back, page) in [
+            ("What is ATP?", "Energy carrier", Some(1)),
+            ("Unlinked ATP card", "no page", None),
+        ] {
+            s.execute(
+                "flashcard.add",
+                &json!({"front": front, "back": back, "source_page": page}),
+            )
+            .expect("card");
+        }
+        let r = search(&mut s, json!({"query": "atp"}));
+        let hits = r["hits"].as_array().expect("hits");
+        assert_eq!(hits.len(), 1, "{r}");
+        assert_eq!(hits[0]["source"], "card");
+        assert_eq!(hits[0]["page"], 1);
+        assert!(hits[0]["rect"].is_null());
+        let back = search(&mut s, json!({"query": "carrier", "sources": ["card"]}));
+        assert_eq!(back["hits"].as_array().expect("hits").len(), 1);
+        let none = search(&mut s, json!({"query": "carrier", "sources": ["text"]}));
+        assert!(none["hits"].as_array().expect("hits").is_empty());
     }
 
     fn session_with_pdf(bytes: Vec<u8>) -> Session {
