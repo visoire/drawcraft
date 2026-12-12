@@ -25,7 +25,7 @@ pub use commands::{
 };
 pub use drawcraft_compose::{
     PdfDocumentSummary, PdfError, PdfPageRenderer, ROBOTO_BOLD_ITALIC_TTF, ROBOTO_BOLD_TTF,
-    ROBOTO_ITALIC_TTF, ROBOTO_REGULAR_TTF, RenderedPdfPage,
+    ROBOTO_ITALIC_TTF, ROBOTO_REGULAR_TTF, RenderedPdfPage, pdf_text::pdf_picture_rects,
 };
 pub use drawcraft_format::looks_like_package_bytes;
 /// Tiered storage model (hot LRU, byte caps, revision-bound flush) for UI shells.

@@ -331,9 +331,119 @@ pub fn extract_pdf_page_text(
     })
 }
 
+/// Most pictures reported per page.
+pub const MAX_PICTURES_PER_PAGE: usize = 256;
+/// Pictures that together cover more of the page than this are taken to be a scan of it.
+const SCAN_COVERAGE: f64 = 0.5;
+
+struct Pictures {
+    page: Rect,
+    found: Vec<Rect>,
+}
+
+impl Device<'_> for Pictures {
+    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {}
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+    fn draw_glyph_run(&mut self, _: &GlyphRun<'_, '_>, _: DrawProps<'_>, _: &DrawMode) {}
+    fn pop_clip(&mut self) {}
+    fn pop_transparency_group(&mut self) {}
+
+    fn draw_image(&mut self, image: Image<'_, '_>, props: ImageDrawProps<'_>) {
+        // A stencil is painted in the current colour like text, so it is filtered like text.
+        if matches!(image, Image::Stencil(_)) || self.found.len() >= MAX_PICTURES_PER_PAGE {
+            return;
+        }
+        let pixels = Rect::new(
+            0.0,
+            0.0,
+            f64::from(image.width()),
+            f64::from(image.height()),
+        );
+        let area = props
+            .transform
+            .transform_rect_bbox(pixels)
+            .intersect(self.page);
+        if area.width() > 0.0 && area.height() > 0.0 {
+            self.found.push(area);
+        }
+    }
+}
+
+/// Where the pictures of a page are, as `[x, y, width, height]` fractions of the displayed page
+/// with the origin at its top left. Empty for a scanned page, where the picture is the page.
+///
+/// # Errors
+/// [`PdfError`] when the bytes are not a readable PDF or the page does not exist.
+pub fn pdf_picture_rects(
+    bytes: Arc<Vec<u8>>,
+    page_index: usize,
+) -> Result<Vec<[f32; 4]>, PdfError> {
+    let pdf = open_pdf(bytes)?;
+    let pages = pdf.pages();
+    let page_count = pages.len();
+    let Some(page) = pages.get(page_index) else {
+        return Err(PdfError::PageOutOfBounds {
+            page_index,
+            page_count,
+        });
+    };
+    let (w, h) = page.render_dimensions();
+    let (w, h) = (f64::from(w), f64::from(h));
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return Err(PdfError::Invalid("page has no usable size".to_string()));
+    }
+    let bounds = Rect::new(0.0, 0.0, w, h);
+    let cache = InterpreterCache::new();
+    let mut context = Context::new(
+        page.initial_transform(true).to_kurbo(),
+        bounds,
+        &cache,
+        page.xref(),
+        InterpreterSettings::default(),
+    );
+    let mut pictures = Pictures {
+        page: bounds,
+        found: Vec::new(),
+    };
+    interpret_page(page, &mut context, &mut pictures);
+    let covered: f64 = pictures.found.iter().map(Rect::area).sum();
+    if covered > SCAN_COVERAGE * bounds.area() {
+        return Ok(Vec::new());
+    }
+    Ok(pictures
+        .found
+        .iter()
+        .map(|r| {
+            [
+                (r.x0 / w) as f32,
+                (r.y0 / h) as f32,
+                (r.width() / w) as f32,
+                (r.height() / h) as f32,
+            ]
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_is_located_and_a_scan_is_not() {
+        let image = "BI /W 1 /H 1 /CS /G /BPC 8 ID A EI";
+        let small = pdf_with_content(&format!("q 100 0 0 50 72 600 cm {image} Q"));
+        let found = pdf_picture_rects(Arc::new(small), 0).unwrap();
+        assert_eq!(found.len(), 1);
+        let want = [72.0 / 612.0, 142.0 / 792.0, 100.0 / 612.0, 50.0 / 792.0];
+        for (got, want) in found[0].iter().zip(want) {
+            assert!((got - want).abs() < 0.002, "{:?}", found[0]);
+        }
+
+        let scan = pdf_with_content(&format!("q 612 0 0 792 0 0 cm {image} Q"));
+        assert!(pdf_picture_rects(Arc::new(scan), 0).unwrap().is_empty());
+        assert!(pdf_picture_rects(Arc::new(b"nonsense".to_vec()), 0).is_err());
+    }
 
     /// Builds a one-page PDF (US-letter-ish 612x792) around `content`.
     fn pdf_with_content(content: &str) -> Vec<u8> {

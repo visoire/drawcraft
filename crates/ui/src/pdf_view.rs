@@ -114,6 +114,34 @@ impl PageLook {
         drawcraft_color::adjust_buffer(rgba, look.contrast, look.brightness);
     }
 
+    /// Like [`Self::apply_buffer`], but the pictures on the page keep their own colors.
+    /// `pictures` are `[x, y, width, height]` fractions of the page.
+    fn apply_around(self, rgba: &mut [u8], width: u32, height: u32, pictures: &[[f32; 4]]) {
+        let row = width as usize * 4;
+        if pictures.is_empty() || rgba.len() != row * height as usize {
+            self.apply_buffer(rgba);
+            return;
+        }
+        let pixel =
+            |fraction: f32, side: u32| (fraction.clamp(0.0, 1.0) * side as f32).round() as usize;
+        let mut kept: Vec<(std::ops::Range<usize>, Vec<u8>)> = Vec::new();
+        for [x, y, w, h] in pictures {
+            let (x0, x1) = (pixel(*x, width), pixel(x + w, width));
+            for line in pixel(*y, height)..pixel(y + h, height) {
+                let span = line * row + x0 * 4..line * row + x1 * 4;
+                if let Some(pixels) = rgba.get(span.clone()) {
+                    kept.push((span, pixels.to_vec()));
+                }
+            }
+        }
+        self.apply_buffer(rgba);
+        for (span, pixels) in kept {
+            if let Some(target) = rgba.get_mut(span) {
+                target.copy_from_slice(&pixels);
+            }
+        }
+    }
+
     /// Color a blank white sheet gets under this look.
     fn sheet_color(self) -> egui::Color32 {
         let mut px = [255_u8, 255, 255, 255];
@@ -225,10 +253,20 @@ fn cache_id_for_backdrop(is_thumb: bool) -> egui::Id {
     egui::Id::unique(("drawcraft_pdf_tex_cache", is_thumb))
 }
 
+/// Pictures of the page that the look of this texture must leave alone.
+fn pictures_to_keep(key: PdfTexKey, bytes: &Arc<Vec<u8>>, page_index: usize) -> Vec<[f32; 4]> {
+    let tinted = decode_look_kind(key.kind).is_some_and(|look| look.filter != PdfFilter::None);
+    if !tinted {
+        return Vec::new();
+    }
+    drawcraft_engine::pdf_picture_rects(Arc::clone(bytes), page_index).unwrap_or_default()
+}
+
 fn insert_rendered_texture(
     ctx: &egui::Context,
     key: PdfTexKey,
     rgba: Option<drawcraft_engine::RenderedPdfPage>,
+    pictures: &[[f32; 4]],
 ) {
     let is_thumb = key.max_dim <= 300;
     let cache_id = cache_id_for_backdrop(is_thumb);
@@ -250,7 +288,12 @@ fn insert_rendered_texture(
     };
 
     if let Some(look) = decode_look_kind(key.kind) {
-        look.apply_buffer(&mut rendered.rgba);
+        look.apply_around(
+            &mut rendered.rgba,
+            rendered.width,
+            rendered.height,
+            pictures,
+        );
     }
     let color_image = egui::ColorImage::from_rgba_unmultiplied(
         [rendered.width as usize, rendered.height as usize],
@@ -311,6 +354,7 @@ struct PendingRenderJob {
 struct CompletedRender {
     key: PdfTexKey,
     rgba: Option<drawcraft_engine::RenderedPdfPage>,
+    pictures: Vec<[f32; 4]>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -526,10 +570,15 @@ fn record_completed_job(
     key: PdfTexKey,
     ctx: &egui::Context,
     rgba: Option<drawcraft_engine::RenderedPdfPage>,
+    pictures: Vec<[f32; 4]>,
 ) {
     if let Ok(mut state) = shared.state.lock() {
         state.in_flight = None;
-        state.completed.push(CompletedRender { key, rgba });
+        state.completed.push(CompletedRender {
+            key,
+            rgba,
+            pictures,
+        });
     }
     ctx.request_repaint();
 }
@@ -572,12 +621,13 @@ fn run_pdf_render_worker(shared: Arc<RenderShared>) {
                 let rgba = renderer
                     .render_page_rgba(current.page_index, current.max_dim, current.max_dim)
                     .ok();
-                record_completed_job(&shared, current.key, &current.ctx, rgba);
+                let pictures = pictures_to_keep(current.key, &current.bytes, current.page_index);
+                record_completed_job(&shared, current.key, &current.ctx, rgba, pictures);
                 job = take_session_followup_job(&shared, doc_id);
             }
         });
         if open_res.is_err() {
-            record_completed_job(&shared, first_key, &first_ctx, None);
+            record_completed_job(&shared, first_key, &first_ctx, None, Vec::new());
         }
     }
 }
@@ -602,7 +652,7 @@ pub(crate) fn pump_completed_renders(ctx: &egui::Context) {
     {
         let coord = pdf_coordinator(ctx);
         for done in coord.drain_completed() {
-            insert_rendered_texture(ctx, done.key, done.rgba);
+            insert_rendered_texture(ctx, done.key, done.rgba, &done.pictures);
         }
     }
     #[cfg(target_arch = "wasm32")]
@@ -706,7 +756,8 @@ fn resolve_backdrop_texture(
         let rendered =
             Session::render_pdf_page_rgba(Arc::clone(&pdf.bytes), page_index, max_dim, max_dim)
                 .ok();
-        insert_rendered_texture(ctx, key, rendered);
+        let pictures = pictures_to_keep(key, &pdf.bytes, page_index);
+        insert_rendered_texture(ctx, key, rendered, &pictures);
         lookup_cached_texture(ctx, key, is_thumb)
     }
 }
@@ -1027,6 +1078,19 @@ pub(crate) fn render_floating_error_banner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_keep_their_colors_under_a_reading_filter() {
+        let dark = look(PdfFilter::Dark, 1.0, 1.0, 1.0);
+        // A white 4x4 page with a picture in the lower right quarter.
+        let mut page = vec![255_u8; 4 * 4 * 4];
+        dark.apply_around(&mut page, 4, 4, &[[0.5, 0.5, 0.5, 0.5]]);
+        let pixel = |x: usize, y: usize| page[(y * 4 + x) * 4];
+        assert!(pixel(0, 0) < 128, "the page is darkened");
+        assert_eq!(pixel(3, 3), 255, "the picture is not");
+        assert_eq!(pixel(2, 2), 255);
+        assert!(pixel(1, 3) < 128);
+    }
 
     fn look(filter: PdfFilter, strength: f32, contrast: f32, brightness: f32) -> PageLook {
         PageLook {
