@@ -916,6 +916,8 @@ enum PaletteAction {
     ReadPageText,
     ReadAllText,
     StopReadingText,
+    RecordAudio,
+    AudioRecordings,
 }
 
 const PALETTE_ACTIONS: &[(PaletteAction, &str, &str)] = &[
@@ -929,6 +931,12 @@ const PALETTE_ACTIONS: &[(PaletteAction, &str, &str)] = &[
     (PaletteAction::FitPage, "Fit whole page", "Cmd/Ctrl+9"),
     (PaletteAction::StudyTape, "Study tape tool", ""),
     (PaletteAction::Flashcards, "Flashcards", ""),
+    (
+        PaletteAction::RecordAudio,
+        "Record audio, or stop recording",
+        "",
+    ),
+    (PaletteAction::AudioRecordings, "Audio recordings", ""),
     (
         PaletteAction::FindInNotebook,
         "Find in notebook",
@@ -983,6 +991,8 @@ fn run_palette_action(app: &mut DrawCraftApp, action: PaletteAction) {
         PaletteAction::FitWidth => fit_width(app),
         PaletteAction::StudyTape => toggle_tape_mode(app),
         PaletteAction::Flashcards => app.view.study.flashcards_open = true,
+        PaletteAction::RecordAudio => crate::audio_ui::toggle_recording(app),
+        PaletteAction::AudioRecordings => app.view.audio.open = true,
         PaletteAction::FindInNotebook => open_find(app),
         PaletteAction::ScanPicture => scan_picture(app),
         PaletteAction::ReadPageText => read_page_text(app),
@@ -1015,7 +1025,15 @@ type PaletteRow = (PaletteAction, &'static str, &'static str);
 fn palette_rows(app: &DrawCraftApp) -> Vec<PaletteRow> {
     PALETTE_ACTIONS
         .iter()
-        .filter(|(_, label, _)| matches_query(label, &app.view.study.palette_query))
+        .filter(|(action, label, _)| {
+            // Recording entries only where the host can record.
+            let audio = matches!(
+                action,
+                PaletteAction::RecordAudio | PaletteAction::AudioRecordings
+            );
+            (!audio || crate::audio_ui::available(app))
+                && matches_query(label, &app.view.study.palette_query)
+        })
         .take(MAX_PALETTE_ROWS)
         .copied()
         .collect()
@@ -1302,6 +1320,7 @@ pub(crate) fn show_overlays(app: &mut DrawCraftApp, ctx: &egui::Context) {
     }
     poll_gestures(app);
     draw_storage_banner(app, ctx, &t);
+    crate::audio_ui::show(app, ctx, &t);
     if app.view.screen != crate::AppScreen::Editor {
         return;
     }

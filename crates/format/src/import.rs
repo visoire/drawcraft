@@ -65,6 +65,8 @@ pub struct ImportedNotebook {
     pub images: Vec<Vec<u8>>,
     /// `thumbnail.jpg` preview of the first page.
     pub thumbnail: Option<Vec<u8>>,
+    /// Audio recordings, without their timing: the source stores that in its own format.
+    pub audio: Vec<(AudioKind, Vec<u8>)>,
 }
 
 /// Audio container formats that [`sniff_audio`] recognises.
@@ -110,7 +112,7 @@ impl AudioKind {
 }
 
 /// Recognises an audio file by its first bytes. Looks at no more than the first 12 bytes, never
-/// fails, and does not decode anything. Not used by any importer yet.
+/// fails, and does not decode anything.
 #[must_use]
 pub fn sniff_audio(bytes: &[u8]) -> Option<AudioKind> {
     if bytes.starts_with(b"caff") {
@@ -345,10 +347,17 @@ fn collect_notebook<R: std::io::Read + std::io::Seek>(
                 }
             }
             Some(Picture::Raster) if data.len() >= MIN_PICTURE_BYTES => nb.images.push(data),
-            _ => {}
+            Some(Picture::Raster) => {}
+            None => {
+                if let Some(kind) = sniff_audio(&data) {
+                    nb.audio.push((kind, data));
+                }
+            }
         }
     }
-    (nb.pdf.is_some() || !nb.images.is_empty() || nb.thumbnail.is_some()).then_some(nb)
+    let found =
+        nb.pdf.is_some() || !nb.images.is_empty() || nb.thumbnail.is_some() || !nb.audio.is_empty();
+    found.then_some(nb)
 }
 
 /// Reads every notebook of a notebook-app backup, a folder-style backup or a single `.goodnotes`
@@ -655,6 +664,20 @@ mod tests {
             ("thumbnail.jpg", &[0xFF, 0xD8, 0xFF, 0xE0]),
             ("notes/page", b"strokes"),
         ])
+    }
+
+    #[test]
+    fn audio_attachments_are_picked_up() {
+        let m4a: &[u8] = b"\0\0\0\x18ftypM4A \0\0\0\0";
+        let notebook = zip_of(&[
+            ("index.notes.pb", b"x"),
+            ("attachments/AAAA", PDF),
+            ("attachments/BBBB", m4a),
+            ("attachments/CCCC", b"neither picture nor sound"),
+        ]);
+        let books = read_notebook_archive(&notebook, "lecture.goodnotes").unwrap();
+        assert_eq!(books.len(), 1);
+        assert_eq!(books[0].audio, vec![(AudioKind::M4a, m4a.to_vec())]);
     }
 
     #[test]

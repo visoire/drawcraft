@@ -10,7 +10,10 @@
     clippy::unreachable
 )]
 
+pub use audio_ui::{AudioHost, AudioStatus, Playback};
+
 pub mod account_modal;
+mod audio_ui;
 pub mod canvas;
 pub mod chrome;
 pub mod color_picker;
@@ -256,6 +259,8 @@ pub struct ViewState {
     pub pending_camera_note_title: Option<String>,
     /// The next picked image is a Document Scan: its sheet is cut out and cleaned up.
     pub pending_camera_scan: bool,
+    /// The recordings window and what the host last reported about sound.
+    pub(crate) audio: audio_ui::AudioView,
     /// The open corner review of a scan.
     pub(crate) scan_review: Option<scan_review::ScanReview>,
     pub library_show_trash: bool,
@@ -481,6 +486,7 @@ impl Default for ViewState {
             pending_camera_note_title: None,
             pending_camera_scan: false,
             scan_review: None,
+            audio: audio_ui::AudioView::default(),
             library_show_trash: false,
             last_autosave_s: 0.0,
             autosave_backoff: drawcraft_storage::RetryBackoff::default(),
@@ -889,6 +895,8 @@ pub struct PlatformHooks {
     pub ocr_start: Option<OcrStartFn>,
     pub ocr_poll: Option<OcrPollFn>,
     pub save_recognized_text: Option<SaveTextFn>,
+    /// Records and plays sound. Without it the app offers no recording.
+    pub audio: Option<Box<dyn AudioHost>>,
     pub open_dropped_file: Option<OpenDroppedFileFn>,
     pub save_web_cache: Option<SaveWebCacheFn>,
     pub storage_status: Option<StorageStatusFn>,
@@ -1917,6 +1925,13 @@ impl DrawCraftApp {
             self.view.color_picker.close();
             return;
         }
+        if self.view.audio.open
+            && !self.view.study.palette_open
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            audio_ui::close(self);
+            return;
+        }
         if self.view.study.flashcards_open
             && !self.view.study.palette_open
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
@@ -2448,6 +2463,7 @@ impl DrawCraftApp {
         }
         self.pump_import_queue(&ctx);
         sync_worker::poll_and_tick(self, &ctx, now_ms);
+        audio_ui::poll(self, &ctx);
         self.pump_background_autosave(now_s);
 
         if self.session.tick_live_catch_up(now_ms) {

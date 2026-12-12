@@ -41,6 +41,7 @@ pub enum OverflowItem {
     Commands,
     FindInNotebook,
     Flashcards,
+    AudioRecordings,
     FocusMode,
     AddPage,
     BookmarkPage,
@@ -70,6 +71,7 @@ pub fn overflow_label(item: OverflowItem, app: &DrawCraftApp) -> String {
         OverflowItem::Commands => "All commands".to_string(),
         OverflowItem::FindInNotebook => "Find in notebook".to_string(),
         OverflowItem::Flashcards => "Flashcards".to_string(),
+        OverflowItem::AudioRecordings => "Audio recordings".to_string(),
         OverflowItem::FocusMode => "Focus mode".to_string(),
         OverflowItem::AddPage => "Add page".to_string(),
         OverflowItem::BookmarkPage => "Bookmark page".to_string(),
@@ -93,10 +95,11 @@ pub fn overflow_label(item: OverflowItem, app: &DrawCraftApp) -> String {
     }
 }
 
-const OVERFLOW_ITEMS: [OverflowItem; 17] = [
+const OVERFLOW_ITEMS: [OverflowItem; 18] = [
     OverflowItem::Commands,
     OverflowItem::FindInNotebook,
     OverflowItem::Flashcards,
+    OverflowItem::AudioRecordings,
     OverflowItem::FocusMode,
     OverflowItem::AddPage,
     OverflowItem::BookmarkPage,
@@ -124,6 +127,7 @@ pub(crate) fn run_overflow(app: &mut DrawCraftApp, item: OverflowItem) {
         OverflowItem::Commands => execute_shortcut(app, StudyShortcut::CommandPalette),
         OverflowItem::FindInNotebook => execute_shortcut(app, StudyShortcut::FindInNotebook),
         OverflowItem::Flashcards => app.view.study.flashcards_open = true,
+        OverflowItem::AudioRecordings => app.view.audio.open = true,
         OverflowItem::FocusMode => app.view.study.focus_mode = true,
         OverflowItem::AddPage => {
             crate::canvas::commit_pending_text(app);
@@ -398,6 +402,11 @@ fn draw_overflow(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                         .max_height(max_h)
                         .show(ui, |ui| {
                             for item in OVERFLOW_ITEMS {
+                                if item == OverflowItem::AudioRecordings
+                                    && !crate::audio_ui::available(app)
+                                {
+                                    continue;
+                                }
                                 if matches!(item, OverflowItem::AddPage | OverflowItem::PdfDarkMode)
                                 {
                                     let (sep, _) = ui.allocate_exact_size(

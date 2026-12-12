@@ -733,6 +733,7 @@ impl Session {
             removed.push(entry.doc);
         }
         self.forget_recognized_text(&removed);
+        self.forget_audio(&removed);
         if let Some(dir) = self.library.dir.as_ref() {
             let trash_dir = dir.join(TRASH_DIR);
             if trash_dir.is_dir() {
@@ -829,6 +830,7 @@ impl Session {
         }
         self.trashed_notebooks = keep;
         self.forget_recognized_text(&removed);
+        self.forget_audio(&removed);
     }
 }
 

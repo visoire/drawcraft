@@ -18,6 +18,7 @@
     <link data-trunk rel="copy-file" href="manifest.webmanifest" />
     <link data-trunk rel="copy-file" href="sw.js" />
     <link data-trunk rel="copy-file" href="storage_adapter.js" />
+    <link data-trunk rel="copy-file" href="audio_adapter.js" />
     <link data-trunk rel="copy-dir" href="assets/icons" />
     <!-- Text recognition: a separate worker and WebAssembly module, built by `cargo xtask web` / `web-build`, loaded only on first use. -->
     <link data-trunk rel="copy-file" href="ocr_worker.js" data-target-path="ocr" />
@@ -136,6 +137,8 @@
 
     <!-- Persistence adapter (OPFS with IndexedDB fallback). Plain JS glue, no application logic. -->
     <script src="storage_adapter.js"></script>
+    <!-- Microphone recording and playback, stored on this device. Plain JS glue. -->
+    <script src="audio_adapter.js"></script>
     <script>
         // Offline shell. Service workers need HTTPS or localhost, so this is skipped on plain LAN HTTP.
         if ('serviceWorker' in navigator && window.isSecureContext) {

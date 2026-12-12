@@ -2590,6 +2590,14 @@ fn handle_drawing_input(app: &mut DrawCraftApp, ui: &mut egui::Ui, resp: &egui::
         return;
     }
 
+    if crate::audio_ui::jump_active(app) {
+        if has_active_live(app) {
+            finish_active_stroke(app);
+        }
+        crate::audio_ui::handle_jump(app, resp, page_affine(app));
+        return;
+    }
+
     let finger_ctx = DrawingEventCtx {
         ui,
         resp,
@@ -8824,6 +8832,7 @@ pub fn show(app: &mut DrawCraftApp, ui: &mut egui::Ui) {
             }
             paint_laser_pointer(app, ui.ctx(), &p, xf);
             crate::search_bar::paint_highlights(app, &p.with_clip_rect(page_rect), xf, &t);
+            crate::audio_ui::paint_written_now(app, &p.with_clip_rect(page_rect), xf, &t);
 
             if input_active {
                 update_canvas_cursor_icon(app, ui, &resp);

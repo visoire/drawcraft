@@ -15,6 +15,7 @@ const REQUIRED_DIST_FILES: &[&str] = &[
     "manifest.webmanifest",
     "sw.js",
     "storage_adapter.js",
+    "audio_adapter.js",
     "icons/icon-192.png",
     "icons/icon-512.png",
     "icons/icon-maskable-512.png",

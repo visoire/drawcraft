@@ -10,6 +10,7 @@
     clippy::unreachable
 )]
 
+pub mod audio;
 pub mod commands;
 pub mod library;
 pub mod ocr;
@@ -171,6 +172,7 @@ pub struct Session {
     pub(crate) sync: sync_state::SessionSyncState,
     pub(crate) search: search::SearchCache,
     pub(crate) ocr: ocr::OcrState,
+    pub(crate) audio: audio::AudioState,
 }
 
 impl Default for Session {
@@ -218,6 +220,7 @@ impl Session {
             sync: sync_state::SessionSyncState::default(),
             search: search::SearchCache::default(),
             ocr: ocr::OcrState::default(),
+            audio: audio::AudioState::default(),
         };
         session.apply_pen_size_preferences();
         session
