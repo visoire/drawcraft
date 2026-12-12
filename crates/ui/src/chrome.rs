@@ -53,6 +53,7 @@ pub enum OverflowItem {
     PdfDarkMode,
     LeftHanded,
     FingerDrawing,
+    GrowPage,
     Theme,
     ProfileSync,
     Settings,
@@ -86,6 +87,7 @@ pub fn overflow_label(item: OverflowItem, app: &DrawCraftApp) -> String {
         ),
         OverflowItem::LeftHanded => format!("Left-handed layout ({})", on(p.left_handed)),
         OverflowItem::FingerDrawing => format!("Draw with finger ({})", on(p.finger_drawing)),
+        OverflowItem::GrowPage => format!("Grow page while writing ({})", on(p.grow_page)),
         OverflowItem::Theme => match p.theme {
             drawcraft_doc::UiTheme::Dark => "Switch to light studio".to_string(),
             drawcraft_doc::UiTheme::Light => "Switch to dark studio".to_string(),
@@ -95,7 +97,7 @@ pub fn overflow_label(item: OverflowItem, app: &DrawCraftApp) -> String {
     }
 }
 
-const OVERFLOW_ITEMS: [OverflowItem; 18] = [
+const OVERFLOW_ITEMS: [OverflowItem; 19] = [
     OverflowItem::Commands,
     OverflowItem::FindInNotebook,
     OverflowItem::Flashcards,
@@ -111,6 +113,7 @@ const OVERFLOW_ITEMS: [OverflowItem; 18] = [
     OverflowItem::PdfDarkMode,
     OverflowItem::LeftHanded,
     OverflowItem::FingerDrawing,
+    OverflowItem::GrowPage,
     OverflowItem::Theme,
     OverflowItem::ProfileSync,
     OverflowItem::Settings,
@@ -164,6 +167,10 @@ pub(crate) fn run_overflow(app: &mut DrawCraftApp, item: OverflowItem) {
         OverflowItem::FingerDrawing => {
             let v = !app.session.prefs.finger_drawing;
             run(app, "prefs.setStudy", json!({ "finger_drawing": v }));
+        }
+        OverflowItem::GrowPage => {
+            let v = !app.session.prefs.grow_page;
+            run(app, "prefs.setStudy", json!({ "grow_page": v }));
         }
         OverflowItem::Theme => {
             let next = match app.session.prefs.theme {

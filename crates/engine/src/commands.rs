@@ -661,7 +661,7 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "prefs.setStudy",
         label: "Set Study Preferences",
-        description: "Set left-handed layout, Pencil-only vs finger drawing, and the PDF reading filter",
+        description: "Set left-handed layout, Pencil-only vs finger drawing, growing pages, and the PDF reading filter",
     },
     CommandSpec {
         id: "flashcard.due",

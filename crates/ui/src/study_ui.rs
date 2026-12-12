@@ -910,6 +910,7 @@ enum PaletteAction {
     ToggleTheme,
     ToggleLeftHanded,
     ToggleFingerDrawing,
+    ToggleGrowPage,
     TogglePdfDark,
     FindInNotebook,
     ScanPicture,
@@ -959,6 +960,11 @@ const PALETTE_ACTIONS: &[(PaletteAction, &str, &str)] = &[
     (
         PaletteAction::ToggleFingerDrawing,
         "Toggle drawing with finger",
+        "",
+    ),
+    (
+        PaletteAction::ToggleGrowPage,
+        "Toggle growing page while writing",
         "",
     ),
     (PaletteAction::TogglePdfDark, "Toggle dark PDF pages", ""),
@@ -1012,6 +1018,10 @@ fn run_palette_action(app: &mut DrawCraftApp, action: PaletteAction) {
         PaletteAction::ToggleFingerDrawing => {
             let v = !app.session.prefs.finger_drawing;
             run(app, "prefs.setStudy", json!({ "finger_drawing": v }));
+        }
+        PaletteAction::ToggleGrowPage => {
+            let v = !app.session.prefs.grow_page;
+            run(app, "prefs.setStudy", json!({ "grow_page": v }));
         }
         PaletteAction::TogglePdfDark => {
             let v = app.session.prefs.effective_pdf_filter() != PdfFilter::Dark;

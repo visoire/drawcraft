@@ -12,6 +12,7 @@
 
 pub mod audio;
 pub mod commands;
+mod grow;
 pub mod library;
 pub mod ocr;
 pub mod ocr_store;
@@ -608,6 +609,12 @@ impl Session {
             next.created_at_ms = now;
         }
         next.updated_at_ms = now.max(next.updated_at_ms);
+        if self.prefs.grow_page
+            && let Some(stroke) = next.strokes.last()
+        {
+            let bounds = stroke.bounds;
+            grow::grow_for(&mut next, bounds.x + bounds.w, bounds.y + bounds.h);
+        }
         next.sync_active_to_pages();
         self.history.record("Draw Stroke", before);
         self.doc = Arc::new(next);

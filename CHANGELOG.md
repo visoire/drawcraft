@@ -6,6 +6,7 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ### Added
 - The sync server searches all notebooks of an account (`GET /api/v1/search`, feature `search`): titles, text boxes, PDF page text and flashcards, each match with its notebook, page and place. The app has no screen for it yet.
+- "Grow page while writing" (`...` menu or command palette, off by default): writing near the right or bottom edge makes the page larger, up to 8192 points a side; Undo takes the room back with the stroke. Pages with a PDF or picture background keep their size. This is not an infinite canvas: it does not grow to the left or upwards.
 - Record audio while writing (web app, including iPad): "Audio recordings" in the `...` menu or "Record audio" in the command palette. During playback the ink written at that moment is marked, and with "Tap ink to jump there" a tap on a stroke plays from when it was written. Recordings and their timing stay on the device that made them: they are not part of notebook files and do not sync. The desktop app does not record. Tested with a generated sound in a desktop browser, not with a real microphone or on an iPad.
 - Importing a notebook backup also takes over its audio recordings (web app). Their link to the handwriting is not converted.
 - Text recognition works on the public web app: the deploy fetches the two published `ocrs` model files (about 12 MB, CC BY-SA 4.0, license and credit next to them) and the browser downloads them on first use.

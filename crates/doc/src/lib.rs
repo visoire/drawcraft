@@ -7935,6 +7935,10 @@ pub struct UserStudioConfig {
     /// `false` (default) is Pencil-only: the pencil draws and fingers pan/zoom. `true` lets a single finger draw too.
     #[serde(default, skip_serializing_if = "is_false")]
     pub finger_drawing: bool,
+    /// Writing near the right or bottom edge of a page makes the page larger (off by default).
+    /// Pages with a PDF or picture background keep their size.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub grow_page: bool,
     /// Invert PDF page lightness for dark reading.
     #[serde(default, skip_serializing_if = "is_false")]
     pub pdf_dark_mode: bool,
@@ -8003,6 +8007,7 @@ impl Default for UserStudioConfig {
             stylus_buttons: StylusButtonConfig::default(),
             left_handed: false,
             finger_drawing: false,
+            grow_page: false,
             pdf_dark_mode: false,
             pdf_filter: PdfFilter::None,
             pdf_filter_strength: drawcraft_color::DEFAULT_PDF_FILTER_STRENGTH,
@@ -8655,6 +8660,7 @@ impl UserStudioConfig {
             stylus_buttons: self.stylus_buttons.sanitized(),
             left_handed: self.left_handed,
             finger_drawing: self.finger_drawing,
+            grow_page: self.grow_page,
             pdf_dark_mode: self.pdf_dark_mode,
             pdf_filter: self.pdf_filter,
             pdf_filter_strength: drawcraft_color::sanitize_filter_strength(
