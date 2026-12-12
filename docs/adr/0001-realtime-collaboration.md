@@ -1,6 +1,6 @@
 # ADR 0001: Real-time collaboration
 
-- Status: proposed (research only, no code changes; needs the operator's decision)
+- Status: accepted 2026-12-12 (the operator left the decision to the implementer; no code changes)
 - Date: 2026-12-11
 - Scope: whether and how two or more people could edit one notebook at the same time
 
