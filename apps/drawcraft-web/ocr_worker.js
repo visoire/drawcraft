@@ -1,4 +1,4 @@
-﻿/* DrawCraft text recognition worker.
+/* DrawCraft text recognition worker.
  *
  * Reads the printed text of one page image off the main thread. Nothing is loaded until the first
  * job: the WebAssembly module (ocr/drawcraft-ocr-web_bg.wasm) and the two model files
@@ -23,7 +23,9 @@ async function fetchModel(name) {
   const url = new URL('../models/ocr/' + name, import.meta.url);
   let response;
   try {
-    response = await fetch(url);
+    // Ask the server whether a cached copy is still current: an older model under the same name
+    // would be refused by the hash check until the browser cache expired.
+    response = await fetch(url, { cache: 'no-cache' });
   } catch (err) {
     throw new Error('The text recognition files could not be downloaded. Check the connection and try again.');
   }

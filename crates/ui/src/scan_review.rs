@@ -57,7 +57,8 @@ pub(crate) struct ScanReview {
     /// The reviewed pixels: when they are no longer on the page, the window closes.
     picture: Arc<Vec<u8>>,
     texture: Option<egui::TextureHandle>,
-    dragging: Option<usize>,
+    /// The corner being dragged and its offset from the finger on screen.
+    dragging: Option<(usize, Vec2)>,
     error: Option<String>,
 }
 
@@ -215,13 +216,25 @@ fn corner_editor(ui: &mut egui::Ui, review: &mut ScanReview, shown: Vec2, t: &To
     if response.drag_started()
         && let Some(start) = ui.input(|i| i.pointer.press_origin())
     {
-        review.dragging = Some(nearest_corner(&review.corners, to_picture(start)));
+        let corner = nearest_corner(&review.corners, to_picture(start));
+        review.dragging = review
+            .corners
+            .get(corner)
+            .map(|&point| (corner, to_screen(point) - start));
     }
-    if let Some(corner) = review.dragging
-        && response.dragged()
+    // By position, not by steps: the last movement can arrive together with the lifted finger.
+    if let Some((corner, offset)) = review.dragging
+        && (response.dragged() || response.drag_stopped())
+        && let Some(pointer) = response.interact_pointer_pos()
+        && let Some(&[x, y]) = review.corners.get(corner)
     {
-        let by = response.drag_delta() / scale;
-        move_corner(&mut review.corners, corner, [by.x, by.y], review.size);
+        let [to_x, to_y] = to_picture(pointer + offset);
+        move_corner(
+            &mut review.corners,
+            corner,
+            [to_x - x, to_y - y],
+            review.size,
+        );
     }
     if response.drag_stopped() {
         review.dragging = None;
@@ -238,7 +251,7 @@ fn corner_editor(ui: &mut egui::Ui, review: &mut ScanReview, shown: Vec2, t: &To
         painter.line_segment(edge, Stroke::new(2.0, t.accent));
     }
     for (i, point) in points.iter().enumerate() {
-        let radius = if review.dragging == Some(i) {
+        let radius = if review.dragging.is_some_and(|(corner, _)| corner == i) {
             13.0
         } else {
             10.0
@@ -373,6 +386,82 @@ mod tests {
         assert!(picture.pixel_width < 230, "{}", picture.pixel_width);
         app.session.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(app.session.doc.images[0].png_bytes, before);
+    }
+
+    #[test]
+    fn a_dragged_corner_ends_where_the_pointer_was_lifted() {
+        let mut app = app_with_photo();
+        assert!(open(&mut app, 0, false));
+        let mut review = app.view.scan_review.take().unwrap();
+        let [from_x, from_y] = review.corners[0];
+        let shown = vec2(review.size[0], review.size[1]);
+        let tokens = Tokens::light();
+        let ctx = egui::Context::default();
+        let mut origin = Pos2::ZERO;
+        let mut frame = |review: &mut ScanReview, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                origin = ui.cursor().min + Vec2::splat(HANDLE_ROOM);
+                corner_editor(ui, review, shown, &tokens);
+            });
+            out.textures_delta.clear();
+            origin
+        };
+        let start = frame(&mut review, Vec::new());
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut review, vec![egui::Event::PointerMoved(start)]);
+        frame(&mut review, vec![button(start, true)]);
+        let end = start + vec2(120.0, 90.0);
+        frame(
+            &mut review,
+            vec![egui::Event::PointerMoved(start + vec2(40.0, 30.0))],
+        );
+        // The last movement and the lifting of the finger can arrive together.
+        frame(
+            &mut review,
+            vec![egui::Event::PointerMoved(end), button(end, false)],
+        );
+        let [x, y] = review.corners[0];
+        assert!(
+            (x - from_x - 120.0).abs() < 0.5 && (y - from_y - 90.0).abs() < 0.5,
+            "from {from_x} {from_y} to {x} {y}"
+        );
+    }
+
+    #[test]
+    fn the_window_fits_a_phone_screen() {
+        for width in [320.0, 360.0, 383.0] {
+            let mut app = app_with_photo();
+            assert!(open(&mut app, 0, false));
+            let ctx = egui::Context::default();
+            let t = Tokens::light();
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, 640.0));
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| show(&mut app, ui.ctx(), &t));
+                out.textures_delta.clear();
+            }
+            let windows: Vec<Rect> = ctx.memory(|m| {
+                let layers = m.areas().visible_layer_ids();
+                layers.iter().filter_map(|l| m.area_rect(l.id)).collect()
+            });
+            assert!(!windows.is_empty(), "the window was not drawn");
+            for window in windows {
+                assert!(screen.contains_rect(window), "{width}: {window:?}");
+            }
+        }
     }
 
     #[test]

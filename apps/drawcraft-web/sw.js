@@ -40,7 +40,7 @@ self.addEventListener('activate', (event) => {
 });
 
 function isStaticAsset(url) {
-  // The recognition models are 12 MB of data that never changes under the same name: cache first.
+  // The recognition models are 12 MB of data that changes only with a release, which also changes CACHE_VERSION: cache first.
   return /\/icons\/|\/models\/ocr\/|\/manifest\.webmanifest$/.test(url.pathname);
 }
 

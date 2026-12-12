@@ -25,6 +25,8 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 - The page is fitted again when the window is resized or a panel opens, instead of staying tiny or off-center.
 - Escape closes the Flashcards window.
+- Checkbox boxes and slider rails are visible on white panels in the light theme.
+- Text recognition in the web app no longer fails with "not the expected file" when the browser still holds an older model file.
 - Ctrl/Cmd+0 fits the page width again; the browser no longer takes Ctrl/Cmd+K, F, D, Y, 0 and 9 away from the web app.
 - The export dialog says what "separate files" does for images and documents.
 - A web page served from the internet no longer contacts a sync server on the visitor's own computer to report local accounts.

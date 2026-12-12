@@ -345,7 +345,8 @@ fn draw_rows(app: &DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) -> Option<Action
             continue;
         }
         let this = player.filter(|p| p.id == id);
-        ui.horizontal(|ui| {
+        // Wrapped: on a narrow screen "Delete" moves to a second line instead of widening the window.
+        ui.horizontal_wrapped(|ui| {
             let playing = this.is_some_and(|p| !p.paused);
             let label = button(if playing { "Pause" } else { "Play" });
             if ui.add_enabled(!quiet, label).clicked() {
@@ -362,7 +363,7 @@ fn draw_rows(app: &DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) -> Option<Action
             } else {
                 "length unknown".to_string()
             };
-            ui.add(egui::Label::new(RichText::new(name).color(t.text)).truncate());
+            ui.label(RichText::new(name).color(t.text));
             ui.label(RichText::new(length).color(t.text_muted));
             let sure = app.view.audio.confirm_delete == Some(id);
             let delete = if sure { "Delete for good" } else { "Delete" };
@@ -530,6 +531,42 @@ mod tests {
             show(app, ui.ctx(), &t);
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn the_window_fits_a_phone_screen_in_its_widest_state() {
+        let (mut app, _log) = app();
+        let id = app.session.audio_import("audio/mp4").unwrap();
+        app.view.screen = crate::AppScreen::Editor;
+        app.view.audio.open = true;
+        app.view.audio.confirm_delete = Some(id);
+        app.view.audio.status.playback = Some(Playback {
+            id,
+            position_ms: 3_599_000,
+            duration_ms: 3_600_000,
+            paused: false,
+        });
+        let ctx = egui::Context::default();
+        let t = Tokens::light();
+        for width in [320.0, 360.0, 383.0] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 640.0));
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| show(&mut app, ui.ctx(), &t));
+                out.textures_delta.clear();
+            }
+            let windows: Vec<egui::Rect> = ctx.memory(|m| {
+                let layers = m.areas().visible_layer_ids();
+                layers.iter().filter_map(|l| m.area_rect(l.id)).collect()
+            });
+            assert!(!windows.is_empty(), "the window was not drawn");
+            for window in windows {
+                assert!(screen.contains_rect(window), "{width}: {window:?}");
+            }
+        }
     }
 
     #[test]
