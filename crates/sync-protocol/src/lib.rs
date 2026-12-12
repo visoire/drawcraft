@@ -144,6 +144,35 @@ pub fn normalize_server_url(raw: &str) -> Result<String, ProtocolError> {
     Ok(normalized)
 }
 
+/// Whether a web page may report its local accounts to `server_url`. A page served from the
+/// internet must not poll the visitor's own machine, so a server on this device is only reported
+/// to by a page that was also served from this device.
+#[must_use]
+pub fn local_discovery_allowed(page_host: &str, server_url: &str) -> bool {
+    let after_scheme = server_url
+        .split_once("://")
+        .map_or(server_url, |(_, rest)| rest);
+    let authority = after_scheme.split('/').next().unwrap_or("");
+    let server_host = if authority.starts_with('[') {
+        authority.split_inclusive(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    is_loopback_host(page_host) || !is_loopback_host(server_host)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 fn validate_authority(authority: &str) -> Result<(), ProtocolError> {
     if let Some(rest) = authority.strip_prefix('[') {
         let Some((addr, after)) = rest.split_once(']') else {
@@ -1383,6 +1412,23 @@ mod tests {
             derive_username_from_email("alex.notes+1@example.com"),
             "alex.notes_1"
         );
+    }
+
+    #[test]
+    fn a_page_from_the_internet_does_not_report_to_this_device() {
+        let local = DEFAULT_SERVER_URL;
+        assert!(!local_discovery_allowed("example.github.io", local));
+        assert!(!local_discovery_allowed("example.com", "http://[::1]:8787"));
+        assert!(local_discovery_allowed("localhost", local));
+        assert!(local_discovery_allowed("127.0.0.1", local));
+        assert!(local_discovery_allowed(
+            "example.com",
+            "https://sync.example.com"
+        ));
+        assert!(local_discovery_allowed(
+            "example.com",
+            "http://100.64.0.2:8787"
+        ));
     }
 
     #[test]

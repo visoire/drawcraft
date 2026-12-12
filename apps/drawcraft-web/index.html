@@ -145,6 +145,14 @@
                 });
             });
         }
+        // Keep the browser from acting on shortcuts the app uses itself (search bar, find, zoom
+        // reset, last tab, bookmark, history). The app still receives the key.
+        window.addEventListener('keydown', function (e) {
+            if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey
+                && ['k', 'f', 'd', 'y', '0', '9'].indexOf((e.key || '').toLowerCase()) !== -1) {
+                e.preventDefault();
+            }
+        }, true);
         // iPadOS: stop double-tap zoom and rubber-banding outside the canvas.
         document.addEventListener('dblclick', function (e) { e.preventDefault(); }, { passive: false });
         window.addEventListener('error', function () {

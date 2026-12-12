@@ -39,8 +39,59 @@ fn compute_fit_view(app: &DrawCraftApp, rect: Rect) -> (f32, [f64; 2]) {
     (scale, [ox, oy])
 }
 
+/// The view a "fit page" produced, and the canvas size it was made for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FitMemo {
+    zoom: f32,
+    pan: [f64; 2],
+    size: egui::Vec2,
+}
+
+/// Fits the page again when the canvas changed size and the user has not moved or zoomed since
+/// the last fit, so a rotated or resized window does not keep the old, tiny or off-center view.
+fn refit_after_resize(app: &mut DrawCraftApp, avail: Rect) {
+    let Some(memo) = app.view.last_fit else {
+        return;
+    };
+    let resized = (memo.size - avail.size()).length() > 1.0;
+    let untouched = app.view.zoom == memo.zoom && app.view.pan == memo.pan;
+    if resized && untouched && !app.view.text_editing {
+        app.view.fit_requested = true;
+    }
+}
+
+#[cfg(test)]
+mod refit_tests {
+    use super::*;
+
+    fn sized(width: f32, height: f32) -> Rect {
+        Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, height))
+    }
+
+    #[test]
+    fn a_resize_fits_again_only_while_the_view_is_untouched() {
+        let mut app = DrawCraftApp::default();
+        app.view.fit_requested = false;
+        fit_page_into_rect(&mut app, sized(390.0, 700.0));
+        refit_after_resize(&mut app, sized(390.0, 700.0));
+        assert!(!app.view.fit_requested, "same size");
+        refit_after_resize(&mut app, sized(1400.0, 800.0));
+        assert!(app.view.fit_requested, "new size");
+
+        app.view.fit_requested = false;
+        app.view.zoom *= 2.0;
+        refit_after_resize(&mut app, sized(1400.0, 800.0));
+        assert!(!app.view.fit_requested, "the user zoomed");
+    }
+}
+
 fn fit_page_into_rect(app: &mut DrawCraftApp, rect: Rect) {
     let (scale, pan) = compute_fit_view(app, rect);
+    app.view.last_fit = Some(FitMemo {
+        zoom: scale,
+        pan,
+        size: rect.size(),
+    });
     app.view.zoom = scale;
     app.view.pan = pan;
     app.session.zoom = scale;
@@ -53,12 +104,18 @@ fn cancel_camera_glide(app: &mut DrawCraftApp) {
 
 fn advance_canvas_camera(app: &mut DrawCraftApp, ui: &egui::Ui, avail: Rect, dt: f32) {
     if avail.width() > 32.0 && avail.height() > 32.0 {
+        refit_after_resize(app, avail);
         if app.view.fit_requested {
             fit_page_into_rect(app, avail);
             app.view.fit_requested = false;
             cancel_camera_glide(app);
         } else if app.view.motion.fit_glide_requested {
             let (target_zoom, target_pan) = compute_fit_view(app, avail);
+            app.view.last_fit = Some(FitMemo {
+                zoom: target_zoom,
+                pan: target_pan,
+                size: avail.size(),
+            });
             app.view.motion.camera_glide = Some(crate::motion::CameraGlide::new(
                 app.view.zoom,
                 app.view.pan,
