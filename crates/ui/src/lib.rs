@@ -32,6 +32,7 @@ pub mod pages_sidebar;
 pub mod pdf_view;
 pub mod profile_screen;
 mod scan;
+mod scan_review;
 pub mod search_bar;
 pub mod study_ui;
 pub mod stylus;
@@ -253,8 +254,10 @@ pub struct ViewState {
     pub library_show_shared: bool,
     pub library_show_marketplace: bool,
     pub pending_camera_note_title: Option<String>,
-    /// The next picked image is a Document Scan and gets flattened and contrast-enhanced.
+    /// The next picked image is a Document Scan: its sheet is cut out and cleaned up.
     pub pending_camera_scan: bool,
+    /// The open corner review of a scan.
+    pub(crate) scan_review: Option<scan_review::ScanReview>,
     pub library_show_trash: bool,
     pub last_autosave_s: f64,
     /// Pacing of autosave retries after failed writes (1 s doubling to 32 s).
@@ -477,6 +480,7 @@ impl Default for ViewState {
             library_show_marketplace: false,
             pending_camera_note_title: None,
             pending_camera_scan: false,
+            scan_review: None,
             library_show_trash: false,
             last_autosave_s: 0.0,
             autosave_backoff: drawcraft_storage::RetryBackoff::default(),
@@ -1683,11 +1687,11 @@ impl DrawCraftApp {
                 }
             }
             if let PickedOpenFile::Bytes { bytes, .. } = picked {
-                let _ = self.insert_image_from_bytes(&scan_or_original(is_scan, &bytes));
+                self.insert_picked_photo(is_scan, &bytes);
             } else if let PickedOpenFile::Path(path) = picked {
                 match std::fs::read(&path) {
                     Ok(bytes) => {
-                        let _ = self.insert_image_from_bytes(&scan_or_original(is_scan, &bytes));
+                        self.insert_picked_photo(is_scan, &bytes);
                     }
                     Err(err) => {
                         let msg = format!("Failed to read image: {err}");
@@ -1890,6 +1894,10 @@ impl DrawCraftApp {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         self.handle_interface_scale_keys(ctx);
+        // The scan window takes all input, including Escape.
+        if self.view.scan_review.is_some() {
+            return;
+        }
         if self.view.active_modal.is_some() {
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 if self.view.active_modal == Some(modal::ActiveModal::FirstAccessNickname) {
@@ -2518,6 +2526,7 @@ impl DrawCraftApp {
             && self.view.active_modal.is_none()
             && !self.view.text_editing
             && !self.view.text_link_editor_open
+            && self.view.scan_review.is_none()
             && !ctx.egui_wants_keyboard_input();
         let paste_triggered = self.view.paste_requested
             || events
@@ -3006,7 +3015,32 @@ impl DrawCraftApp {
     }
 }
 
-/// Document Scan: same capture sheet as Photo, but the picture is flattened into a clean page.
+impl DrawCraftApp {
+    /// Adds a picked photo. For Document Scan the corners are shown for checking when the edges
+    /// of a sheet are found; a photo without them (a page that fills the frame) is cleaned up as
+    /// a whole.
+    fn insert_picked_photo(&mut self, is_scan: bool, bytes: &[u8]) {
+        let before = self.session.doc.images.len();
+        if !self.insert_image_from_bytes(bytes) || !is_scan {
+            return;
+        }
+        let count = self.session.doc.images.len();
+        if count <= before || scan_review::open(self, count - 1, true) {
+            return;
+        }
+        let cleaned = scan_or_original(is_scan, bytes);
+        if matches!(cleaned, std::borrow::Cow::Owned(_))
+            && self
+                .session
+                .execute("edit.undo", &serde_json::json!({}))
+                .is_ok()
+        {
+            let _ = self.insert_image_from_bytes(&cleaned);
+        }
+    }
+}
+
+/// Document Scan: same capture sheet as Photo, but the picture is turned into a clean page.
 pub(crate) fn trigger_document_scan(app: &mut DrawCraftApp) -> bool {
     app.view.pending_camera_scan = true;
     let started = trigger_camera_capture_note(app, "Scanned Document");

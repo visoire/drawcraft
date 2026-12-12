@@ -291,7 +291,7 @@ fn place_tape(app: &mut DrawCraftApp, xf: Affine2, a: Pos2, b: Pos2) {
     );
 }
 
-/// Straightens and cleans up a photo on the page: the selected picture, else the first one.
+/// Opens the scan review for a photo on the page: the selected picture, else the first one.
 pub(crate) fn scan_picture(app: &mut DrawCraftApp) {
     let index = match app.view.selected_object {
         Some(crate::SelectedObject::Image(index)) => index,
@@ -301,21 +301,7 @@ pub(crate) fn scan_picture(app: &mut DrawCraftApp) {
         }
         _ => 0,
     };
-    let message = match app
-        .session
-        .execute("scan.process", &json!({ "index": index }))
-    {
-        Ok(v) if v["cropped"] == json!(true) => {
-            "Scanned the sheet. Undo brings the photo back.".to_string()
-        }
-        Ok(_) => {
-            "No sheet edge found, so only the lighting was evened out. Undo brings the photo back."
-                .to_string()
-        }
-        Err(drawcraft_engine::EngineError::InvalidParams { reason, .. }) => reason,
-        Err(other) => other.to_string(),
-    };
-    set_status(app, message);
+    crate::scan_review::open(app, index, false);
 }
 
 /// Reads the printed text of the current page (its PDF background, else its first picture) so that
@@ -1328,6 +1314,7 @@ pub(crate) fn show_overlays(app: &mut DrawCraftApp, ctx: &egui::Context) {
     if app.view.study.palette_open {
         draw_palette(app, ctx, &t);
     }
+    crate::scan_review::show(app, ctx, &t);
 }
 
 #[cfg(test)]
