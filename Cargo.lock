@@ -944,6 +944,7 @@ dependencies = [
  "drawcraft-ops",
  "drawcraft-paint",
  "drawcraft-raster",
+ "drawcraft-scan",
  "drawcraft-storage",
  "drawcraft-sync",
  "drawcraft-sync-protocol",
@@ -1023,6 +1024,13 @@ dependencies = [
  "drawcraft-color",
  "drawcraft-geom",
  "flate2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "drawcraft-scan"
+version = "1.2.0"
+dependencies = [
  "thiserror 2.0.21",
 ]
 

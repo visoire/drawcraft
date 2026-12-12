@@ -2965,6 +2965,18 @@ fn push_selected_image_controls(
         }
         angle_resp.on_hover_text("Rotate selected image around its center");
     });
+    flow.push(64.0, move |app, ui, _| {
+        let scan = ui.add_sized(
+            Vec2::new(64.0, TOOLBAR_ROW_HEIGHT),
+            egui::Button::new("Scan"),
+        );
+        if scan
+            .on_hover_text("Straighten and clean up a photo of a page")
+            .clicked()
+        {
+            crate::study_ui::scan_picture(app);
+        }
+    });
     true
 }
 

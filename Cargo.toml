@@ -16,6 +16,7 @@ members = [
     "crates/format",
     "crates/compose",
     "crates/ocr",
+    "crates/scan",
     # L4 Storage & Sync runtime
     "crates/storage",
     "crates/sync",
@@ -57,6 +58,7 @@ drawcraft-sync-protocol = { path = "crates/sync-protocol" }
 drawcraft-format = { path = "crates/format" }
 drawcraft-compose = { path = "crates/compose" }
 drawcraft-ocr = { path = "crates/ocr" }
+drawcraft-scan = { path = "crates/scan" }
 drawcraft-storage = { path = "crates/storage" }
 drawcraft-sync = { path = "crates/sync" }
 drawcraft-engine = { path = "crates/engine" }

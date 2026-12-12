@@ -291,6 +291,33 @@ fn place_tape(app: &mut DrawCraftApp, xf: Affine2, a: Pos2, b: Pos2) {
     );
 }
 
+/// Straightens and cleans up a photo on the page: the selected picture, else the first one.
+pub(crate) fn scan_picture(app: &mut DrawCraftApp) {
+    let index = match app.view.selected_object {
+        Some(crate::SelectedObject::Image(index)) => index,
+        _ if app.session.doc.images.is_empty() => {
+            set_status(app, "Add a photo to this page first.".to_string());
+            return;
+        }
+        _ => 0,
+    };
+    let message = match app
+        .session
+        .execute("scan.process", &json!({ "index": index }))
+    {
+        Ok(v) if v["cropped"] == json!(true) => {
+            "Scanned the sheet. Undo brings the photo back.".to_string()
+        }
+        Ok(_) => {
+            "No sheet edge found, so only the lighting was evened out. Undo brings the photo back."
+                .to_string()
+        }
+        Err(drawcraft_engine::EngineError::InvalidParams { reason, .. }) => reason,
+        Err(other) => other.to_string(),
+    };
+    set_status(app, message);
+}
+
 /// Reads the printed text of the current page (its PDF background, else its first picture) so that
 /// the search bar finds it. The result stays in the session only.
 fn read_page_text(app: &mut DrawCraftApp) {
@@ -899,6 +926,7 @@ enum PaletteAction {
     ToggleFingerDrawing,
     TogglePdfDark,
     FindInNotebook,
+    ScanPicture,
     ReadPageText,
     ReadAllText,
     StopReadingText,
@@ -919,6 +947,11 @@ const PALETTE_ACTIONS: &[(PaletteAction, &str, &str)] = &[
         PaletteAction::FindInNotebook,
         "Find in notebook",
         "Cmd/Ctrl+F",
+    ),
+    (
+        PaletteAction::ScanPicture,
+        "Scan photo: straighten and clean",
+        "",
     ),
     (PaletteAction::ReadPageText, "Read text on this page", ""),
     (PaletteAction::ReadAllText, "Read text on all pages", ""),
@@ -965,6 +998,7 @@ fn run_palette_action(app: &mut DrawCraftApp, action: PaletteAction) {
         PaletteAction::StudyTape => toggle_tape_mode(app),
         PaletteAction::Flashcards => app.view.study.flashcards_open = true,
         PaletteAction::FindInNotebook => open_find(app),
+        PaletteAction::ScanPicture => scan_picture(app),
         PaletteAction::ReadPageText => read_page_text(app),
         PaletteAction::ReadAllText => crate::text_reading::start(app),
         PaletteAction::StopReadingText => crate::text_reading::stop(app),
@@ -1486,6 +1520,18 @@ mod ocr_tests {
         assert_eq!(started.borrow().len(), 2);
     }
 
+    #[test]
+    fn scanning_without_a_picture_says_what_to_do() {
+        let mut app = DrawCraftApp::new(Session::default(), PlatformHooks::default());
+        scan_picture(&mut app);
+        let status = app.view.study.status.clone().unwrap();
+        assert!(status.contains("Add a photo"), "{status}");
+        // The test picture is only 8 pixels wide.
+        let mut app = app_with_picture();
+        scan_picture(&mut app);
+        let status = app.view.study.status.clone().unwrap();
+        assert_eq!(status, "the picture is too small or damaged to scan");
+    }
     #[test]
     fn a_page_with_nothing_to_read_says_so() {
         let mut app = DrawCraftApp::new(Session::default(), PlatformHooks::default());
