@@ -2370,6 +2370,10 @@ impl DrawCraftApp {
         self.poll_async_file_events_and_drops(&ctx);
         self.poll_ocr_results();
         text_reading::advance(self, &ctx);
+        if self.view.ocr_pending.is_some() {
+            // The result arrives from another thread, which does not wake the window.
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         self.pump_import_queue(&ctx);
         sync_worker::poll_and_tick(self, &ctx, now_ms);
         self.pump_background_autosave(now_s);

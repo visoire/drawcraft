@@ -295,15 +295,15 @@ fn place_tape(app: &mut DrawCraftApp, xf: Affine2, a: Pos2, b: Pos2) {
 }
 
 /// Reads the printed text of the current page (its PDF background, else its first picture) so that
-/// the search bar finds it. The result stays in the session only. Runs on the interface thread: a
-/// page takes a second or two on a desktop computer.
+/// the search bar finds it. The result stays in the session only.
 fn read_page_text(app: &mut DrawCraftApp) {
     if app.view.reading.is_running() {
         set_status(app, "Already reading text. Please wait.".to_string());
         return;
     }
     let page = app.session.doc.active_page_index();
-    if !app.session.has_recognizer() && app.hooks.ocr_start.is_some() {
+    // A host that reads elsewhere (worker thread, web worker) keeps the window responsive.
+    if app.hooks.ocr_start.is_some() {
         read_page_text_on_host(app, page);
         return;
     }
@@ -338,7 +338,7 @@ fn read_page_text_on_host(app: &mut DrawCraftApp, page: usize) {
                 id,
                 ticket: job.ticket,
             });
-            "Reading text on this page. This can take a minute or more.".to_string()
+            "Reading text on this page. You can keep working.".to_string()
         }
         Err(reason) => reason,
     };

@@ -273,7 +273,7 @@ fn main() -> eframe::Result {
     let library_dir = drawcraft_engine::default_library_dir();
     install_panic_logger(library_dir.clone());
 
-    let (_monitor_guard, hooks) = install_platform_hooks();
+    let (_monitor_guard, mut hooks) = install_platform_hooks();
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -292,8 +292,15 @@ fn main() -> eframe::Result {
         Some(dir) => Session::open_desktop_library(dir),
         None => Session::default(),
     };
-    if let Some(folder) = ocr_models::model_folder(library_dir.as_deref()) {
-        session.set_recognizer(ocr_models::load_recognizer(&folder));
+    if let Some(recognizer) = ocr_models::model_folder(library_dir.as_deref())
+        .and_then(|folder| ocr_models::load_recognizer(&folder))
+    {
+        session.set_recognizer(Some(Arc::clone(&recognizer)));
+        // The window reads pages through a worker thread, so that it stays responsive.
+        if let Some((start, poll)) = ocr_models::worker_hooks(recognizer) {
+            hooks.ocr_start = Some(start);
+            hooks.ocr_poll = Some(poll);
+        }
     }
 
     let result = eframe::run_native(

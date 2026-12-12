@@ -207,7 +207,7 @@ pub(crate) fn advance(app: &mut DrawCraftApp, ctx: &egui::Context) {
 }
 
 fn read_one(app: &mut DrawCraftApp, page: usize) {
-    let result = if app.session.has_recognizer() {
+    let result = if app.hooks.ocr_start.is_none() {
         app.session
             .execute("ocr.recognizePage", &json!({ "page": page }))
             .map(|v| v["lines"].as_u64().unwrap_or(0) as usize)

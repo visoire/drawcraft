@@ -6,11 +6,12 @@
 //! folder. Without them text recognition is simply unavailable.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use drawcraft_ocr::{
     DETECTION_MODEL, ModelSource, OcrError, OcrsRecognizer, RECOGNITION_MODEL, Recognizer,
 };
+use drawcraft_ui::{OcrDone, OcrPollFn, OcrStartFn};
 
 /// Folder that holds the model files, if one can be named.
 pub fn model_folder(library_dir: Option<&Path>) -> Option<PathBuf> {
@@ -54,6 +55,36 @@ pub fn load_recognizer(folder: &Path) -> Option<Arc<dyn Recognizer>> {
     }
 }
 
+/// Runs `recognizer` on its own thread and returns the hooks that hand it pictures and collect the
+/// results. `None` when the thread cannot be started; pages are then read on the window thread.
+pub fn worker_hooks(recognizer: Arc<dyn Recognizer>) -> Option<(OcrStartFn, OcrPollFn)> {
+    let (job_tx, job_rx) = mpsc::channel::<(u64, Vec<u8>, u32, u32)>();
+    let (done_tx, done_rx) = mpsc::channel::<OcrDone>();
+    std::thread::Builder::new()
+        .name("text-recognition".to_string())
+        .spawn(move || {
+            while let Ok((id, rgba, width, height)) = job_rx.recv() {
+                // A fault inside the recognizer must not leave the window waiting for ever.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    recognizer.recognize(&rgba, width, height)
+                }))
+                .map_err(|_| "text recognition failed on this page".to_string())
+                .and_then(|read| read.map_err(|err| err.to_string()));
+                if done_tx.send(OcrDone { id, result }).is_err() {
+                    break;
+                }
+            }
+        })
+        .ok()?;
+    Some((
+        Box::new(move |id, rgba, width, height| {
+            // The thread only ends when the program does.
+            let _ = job_tx.send((id, rgba, width, height));
+        }),
+        Box::new(move || done_rx.try_iter().collect()),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,6 +107,44 @@ mod tests {
         let lib = PathBuf::from("lib");
         assert_eq!(model_folder(Some(&lib)), Some(lib.join("ocr-models")));
         assert_eq!(model_folder(None), None);
+    }
+
+    #[derive(Debug)]
+    struct Sizes;
+
+    impl Recognizer for Sizes {
+        fn recognize(
+            &self,
+            _: &[u8],
+            width: u32,
+            height: u32,
+        ) -> Result<drawcraft_ocr::OcrPage, OcrError> {
+            Ok(drawcraft_ocr::OcrPage::from_lines(
+                width,
+                height,
+                Vec::new(),
+            ))
+        }
+    }
+
+    #[test]
+    fn the_worker_thread_answers_each_job_with_its_number() {
+        let (mut start, mut poll) = worker_hooks(Arc::new(Sizes)).unwrap();
+        start(7, vec![255; 16], 2, 2);
+        start(8, vec![255; 4], 1, 1);
+        let mut done = Vec::new();
+        for _ in 0..500 {
+            done.extend(poll());
+            if done.len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let got: Vec<(u64, u32)> = done
+            .into_iter()
+            .map(|d| (d.id, d.result.unwrap().width))
+            .collect();
+        assert_eq!(got, [(7, 2), (8, 1)]);
     }
 
     /// The whole path with the real models: read a picture, then find its words with a rectangle.
