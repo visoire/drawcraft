@@ -4640,6 +4640,21 @@ pub(crate) fn show_inner(app: &mut DrawCraftApp, ui: &mut egui::Ui) -> egui::Rec
 
                     draw_right_zone(app, ui, &t);
                 });
+            } else if app.view.narrow_layout {
+                // Phone width: the tool palette alone is wider than the screen, so the strip is
+                // one row that scrolls sideways.
+                egui::ScrollArea::horizontal()
+                    .id_salt("drawcraft_toolbar_scroll")
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.set_height(row_h);
+                            ui.spacing_mut().item_spacing = Vec2::new(ZONE_ITEM_SPACING, 0.0);
+                            draw_center_zone(app, ui, &t);
+                            hairline_divider(ui, &t);
+                            draw_right_zone(app, ui, &t);
+                        });
+                    });
             } else {
                 // Too narrow for one row (iPad portrait, split view): wrap onto a second row so no
                 // tool is ever cut off. The width estimate above follows the real touch button size.
@@ -4649,8 +4664,6 @@ pub(crate) fn show_inner(app: &mut DrawCraftApp, ui: &mut egui::Ui) -> egui::Rec
                     row_h,
                     |ui| {
                         ui.set_min_height(row_h);
-                        draw_left_zone(app, ui, &t);
-                        hairline_divider(ui, &t);
                         draw_center_zone(app, ui, &t);
                         hairline_divider(ui, &t);
                         draw_right_zone(app, ui, &t);

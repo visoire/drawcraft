@@ -2,6 +2,23 @@
 
 All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The `...` menu now also opens all commands, find in notebook, flashcards and focus mode.
+- A page thumbnail's menu can bookmark, duplicate, rotate and delete the page, besides export.
+- On phone-width windows the side panels close, the header keeps only the essential buttons and the tool strip scrolls sideways.
+- Notebook cover titles wrap between words.
+
+### Fixed
+
+- The page is fitted again when the window is resized or a panel opens, instead of staying tiny or off-center.
+- Escape closes the Flashcards window.
+- Ctrl/Cmd+0 fits the page width again; the browser no longer takes Ctrl/Cmd+K, F, D, Y, 0 and 9 away from the web app.
+- The export dialog says what "separate files" does for images and documents.
+- A web page served from the internet no longer contacts a sync server on the visitor's own computer to report local accounts.
+
 ## [1.2.0] - 2026-12-12
 
 ### Added

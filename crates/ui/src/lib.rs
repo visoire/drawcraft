@@ -54,6 +54,9 @@ use drawcraft_engine::Session;
 use drawcraft_paint::RibbonMesh;
 use serde_json::json;
 
+/// Below this width (in points) the editor drops side panels and secondary header buttons.
+const NARROW_EDITOR_WIDTH: f32 = 700.0;
+
 /// Top-level workspace screen mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AppScreen {
@@ -444,6 +447,12 @@ pub struct ViewState {
     pub last_copied_plain_text: Option<String>,
     pub rich_fonts_installed: bool,
     pub last_canvas_rect: Option<egui::Rect>,
+    /// What the last "fit page" produced; used to fit again when the canvas changes size.
+    pub(crate) last_fit: Option<canvas::FitMemo>,
+    /// The editor is too narrow for the full chrome (phones, small split views).
+    pub(crate) narrow_layout: bool,
+    /// Whether the pages sidebar was open before the layout turned narrow.
+    sidebar_before_narrow: bool,
     pub first_access_nickname: String,
     pub first_access_error: Option<String>,
     pub first_access_focus_pending: bool,
@@ -641,6 +650,9 @@ impl Default for ViewState {
             last_copied_plain_text: None,
             rich_fonts_installed: false,
             last_canvas_rect: None,
+            last_fit: None,
+            narrow_layout: false,
+            sidebar_before_narrow: false,
             first_access_nickname: String::new(),
             first_access_error: None,
             first_access_focus_pending: false,
@@ -1877,6 +1889,7 @@ impl DrawCraftApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        self.handle_interface_scale_keys(ctx);
         if self.view.active_modal.is_some() {
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 if self.view.active_modal == Some(modal::ActiveModal::FirstAccessNickname) {
@@ -1894,6 +1907,13 @@ impl DrawCraftApp {
         }
         if self.view.color_picker.open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.view.color_picker.close();
+            return;
+        }
+        if self.view.study.flashcards_open
+            && !self.view.study.palette_open
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.view.study.flashcards_open = false;
             return;
         }
         if ctx.egui_wants_keyboard_input() {
@@ -2263,6 +2283,41 @@ impl DrawCraftApp {
         }
     }
 
+    /// Closes the side panels when the editor becomes too narrow to hold them next to the page,
+    /// and brings the pages sidebar back once there is room again.
+    fn adapt_to_width(&mut self, width: f32) {
+        let narrow = width < NARROW_EDITOR_WIDTH;
+        if narrow == self.view.narrow_layout {
+            return;
+        }
+        self.view.narrow_layout = narrow;
+        if narrow {
+            self.view.sidebar_before_narrow = self.view.pages_sidebar_open;
+            self.view.pages_sidebar_open = false;
+            self.view.inspector_open = false;
+        } else if self.view.sidebar_before_narrow {
+            self.view.pages_sidebar_open = true;
+        }
+    }
+
+    /// Ctrl/Cmd with plus or minus scales the whole interface; Ctrl/Cmd+0 resets it outside the
+    /// editor. In the editor Ctrl/Cmd+0 is "fit page width", which the toolkit's own zoom keys
+    /// would otherwise swallow, so those are switched off.
+    fn handle_interface_scale_keys(&self, ctx: &egui::Context) {
+        use egui::gui_zoom::{kb_shortcuts, zoom_in, zoom_out};
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(shortcut));
+        if pressed(&kb_shortcuts::ZOOM_IN) || pressed(&kb_shortcuts::ZOOM_IN_SECONDARY) {
+            zoom_in(ctx);
+        }
+        if pressed(&kb_shortcuts::ZOOM_OUT) {
+            zoom_out(ctx);
+        }
+        if self.view.screen != AppScreen::Editor && pressed(&kb_shortcuts::ZOOM_RESET) {
+            ctx.set_zoom_factor(1.0);
+        }
+    }
+
     fn sync_ui_scale_after_render(&mut self, ctx: &egui::Context) {
         let prefs_scale =
             drawcraft_doc::UserStudioConfig::sanitize_ui_scale(self.session.prefs.ui_scale);
@@ -2405,6 +2460,7 @@ impl DrawCraftApp {
                 home::show(self, ui);
             }
             AppScreen::Editor => {
+                self.adapt_to_width(ui.max_rect().width());
                 let focus = self.view.study.focus_mode;
                 if !focus {
                     chrome::show(self, ui);
@@ -3553,6 +3609,22 @@ pub fn default_pen_kind() -> PenKind {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn narrow_editor_closes_the_side_panels_and_brings_the_pages_back() {
+        let mut app = crate::DrawCraftApp::default();
+        app.view.pages_sidebar_open = true;
+        app.view.inspector_open = true;
+        app.adapt_to_width(390.0);
+        assert!(!app.view.pages_sidebar_open && !app.view.inspector_open);
+        // Opened by hand on the narrow layout, it stays open.
+        app.view.pages_sidebar_open = true;
+        app.adapt_to_width(400.0);
+        assert!(app.view.pages_sidebar_open);
+        app.view.pages_sidebar_open = false;
+        app.adapt_to_width(1200.0);
+        assert!(app.view.pages_sidebar_open);
+    }
+
     use super::*;
 
     #[cfg(not(target_arch = "wasm32"))]
