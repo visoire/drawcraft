@@ -502,14 +502,14 @@ pub fn sides_for(image: &Image, quad: &Quad) -> Sides {
     let gray = gray(image, 1);
     let sign = polarity(&gray, quad);
     let mut out = Sides::default();
-    for index in 0..4 {
+    for (index, bend) in out.0.iter_mut().enumerate() {
         let side = Side::new(quad, index);
         let reach = (side.length * BEND_REACH).max(6.0);
         if let Some([c0, c1, a, b]) = side.fit(&gray, reach, sign) {
             // A side that was not found where the corners are is better left straight.
             let limit = (side.length * 0.01).max(4.0);
             if c0.abs() <= limit && c1.abs() <= limit {
-                out.0[index] = [a, b];
+                *bend = [a, b];
             }
         }
     }
