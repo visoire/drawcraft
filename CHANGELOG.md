@@ -4,6 +4,8 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-12
+
 ### Added
 - The sync server searches all notebooks of an account (`GET /api/v1/search`, feature `search`): titles, text boxes, PDF page text and flashcards, each match with its notebook, page and place. The app has no screen for it yet.
 - "Grow page while writing" (`...` menu or command palette, off by default): writing near the right or bottom edge makes the page larger, up to 8192 points a side; Undo takes the room back with the stroke. Pages with a PDF or picture background keep their size. This is not an infinite canvas: it does not grow to the left or upwards.

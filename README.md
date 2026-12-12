@@ -4,7 +4,7 @@ A notebook and handwriting studio written in pure Rust. It runs in the browser a
 
 License: `MIT OR Apache-2.0`. You may use, copy, modify and redistribute it freely under either license.
 
-## Features (v1.2.0)
+## Features (v1.3.0)
 - **Ink:** fountain pen, ball pen, brush, pencil, highlighter; pressure and tilt; stabilization presets; draw-and-hold shapes; whole-stroke and precision eraser; lasso; ruler; laser pointer.
 - **Pages:** paper templates and tints, custom image or PDF backgrounds, page sizes and orientation, add / duplicate / rotate / delete / bookmark pages, page thumbnails.
 - **Content:** text boxes, images, shapes, stickers, study tape (tap to reveal), flashcards with spaced repetition.
@@ -13,8 +13,10 @@ License: `MIT OR Apache-2.0`. You may use, copy, modify and redistribute it free
 - **Import:** PDF, Word (`.docx`), `.goodnotes` notebooks and backup `.zip` files (pages from embedded PDFs; handwriting strokes of the source app are not converted), pictures, document-scan cleanup.
 - **Apple Pencil and keyboard:** palm rejection, finger pans while the Pencil draws, side-button pen/eraser toggle, `Cmd` shortcuts, 44 px touch targets.
 - **Offline first:** OPFS storage with IndexedDB fallback, saved only after a durable write; light and dark themes; zero telemetry.
-- **Sync (optional):** your own `drawcraft-server` keeps notebooks, folders and preferences in step; edits on different pages or elements merge, and changes from another device arrive within about a second.
+- **Sync (optional):** your own `drawcraft-server` keeps notebooks, folders and preferences in step; edits on different pages or elements merge, and changes from another device arrive within about a second. The server can also search all notebooks of an account (API only).
 - **Reading and search (v1.2):** find text in text boxes and PDF pages (Cmd/Ctrl+F); read printed text in scans and pictures (command palette, "Read text on this page"; desktop with model files, web when the model files are served); PDF reading filters (dark, OLED black, sepia) with contrast and brightness; PDF export can keep pen strokes as editable annotations and carries recognized text as invisible text.
+- **Capture (v1.3):** record audio while writing and tap the ink to hear that moment (web app; recordings stay on the device); straighten and clean a photo of a sheet, with draggable corners; optionally let a page grow while writing near its right or bottom edge.
+- **Assistants (v1.3):** `drawcraft-cli mcp` serves notebooks over the Model Context Protocol inside folders you name ([`docs/MCP.md`](docs/MCP.md)).
 - **More:** groups and draw order, SVG images, scribble to erase, sticker folders and sticker packs, export of a page range or one file per page.
 - Earlier `.scraft`, `.pcraft` and `.ncraft` files still open.
 
