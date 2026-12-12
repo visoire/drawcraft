@@ -21,8 +21,8 @@ use serde_json::{Value, json};
 use crate::commands::{invalid, parse_params};
 use crate::{EngineError, Session};
 
-/// Pages of recognized text kept in the session.
-const CACHE_PAGES: usize = 32;
+/// Pages of recognized text kept in the session: enough to read a whole long notebook.
+pub const OCR_CACHE_PAGES: usize = 500;
 
 /// What on a page is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +85,7 @@ impl OcrState {
 
     fn insert(&mut self, key: OcrKey, page: Arc<OcrPage>) {
         self.entries.retain(|e| !e.key.same(&key));
-        if self.entries.len() >= CACHE_PAGES {
+        if self.entries.len() >= OCR_CACHE_PAGES {
             self.entries.remove(0);
         }
         self.entries.push(OcrEntry { key, page });
@@ -630,13 +630,13 @@ mod tests {
     fn the_cache_keeps_only_the_most_recent_pages() {
         let mut state = OcrState::default();
         let page = Arc::new(OcrPage::from_lines(1, 1, Vec::new()));
-        let keys: Vec<OcrKey> = (0..CACHE_PAGES + 3)
+        let keys: Vec<OcrKey> = (0..OCR_CACHE_PAGES + 3)
             .map(|_| OcrKey::Image { png: png(2, 2) })
             .collect();
         for key in &keys {
             state.insert(key.clone(), Arc::clone(&page));
         }
-        assert_eq!(state.len(), CACHE_PAGES);
+        assert_eq!(state.len(), OCR_CACHE_PAGES);
         assert!(state.peek(&keys[0]).is_none());
         assert!(state.peek(&keys[keys.len() - 1]).is_some());
     }

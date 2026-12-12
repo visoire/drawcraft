@@ -8777,6 +8777,7 @@ pub fn show(app: &mut DrawCraftApp, ui: &mut egui::Ui) {
             render_inline_text_editor(app, ui, &p, xf, avail, &t);
             render_floating_canvas_pills(app, ui.ctx(), avail, &t);
             crate::search_bar::show(app, ui.ctx(), avail, &t);
+            crate::text_reading::show(app, ui.ctx(), avail, &t);
             render_canvas_error_banners(app, ui.ctx(), avail, &t);
         });
 }

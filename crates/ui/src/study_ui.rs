@@ -298,21 +298,24 @@ fn place_tape(app: &mut DrawCraftApp, xf: Affine2, a: Pos2, b: Pos2) {
 /// the search bar finds it. The result stays in the session only. Runs on the interface thread: a
 /// page takes a second or two on a desktop computer.
 fn read_page_text(app: &mut DrawCraftApp) {
+    if app.view.reading.is_running() {
+        set_status(app, "Already reading text. Please wait.".to_string());
+        return;
+    }
     let page = app.session.doc.active_page_index();
     if !app.session.has_recognizer() && app.hooks.ocr_start.is_some() {
         read_page_text_on_host(app, page);
         return;
     }
-    app.view.study.status = Some(
-        match app
-            .session
-            .execute("ocr.recognizePage", &json!({ "page": page }))
-        {
-            Ok(v) => read_text_message(v["lines"].as_u64().unwrap_or(0) as usize),
-            Err(drawcraft_engine::EngineError::InvalidParams { reason, .. }) => reason,
-            Err(other) => other.to_string(),
-        },
-    );
+    let message = match app
+        .session
+        .execute("ocr.recognizePage", &json!({ "page": page }))
+    {
+        Ok(v) => read_text_message(v["lines"].as_u64().unwrap_or(0) as usize),
+        Err(drawcraft_engine::EngineError::InvalidParams { reason, .. }) => reason,
+        Err(other) => other.to_string(),
+    };
+    set_status(app, message);
 }
 
 /// Hands the page to the host (the web worker) and returns at once; the result is taken in by
@@ -320,7 +323,7 @@ fn read_page_text(app: &mut DrawCraftApp) {
 fn read_page_text_on_host(app: &mut DrawCraftApp, page: usize) {
     use drawcraft_engine::ocr::OcrPrepared;
     if app.view.ocr_pending.is_some() {
-        app.view.study.status = Some("Already reading a page. Please wait.".to_string());
+        set_status(app, "Already reading a page. Please wait.".to_string());
         return;
     }
     let status = match app.session.ocr_prepare(page) {
@@ -339,11 +342,12 @@ fn read_page_text_on_host(app: &mut DrawCraftApp, page: usize) {
         }
         Err(reason) => reason,
     };
-    app.view.study.status = Some(status);
+    set_status(app, status);
 }
 
-/// Shows `message` on the status line.
+/// Shows `message` in the text recognition notice on the canvas, and on the study status line.
 pub(crate) fn set_status(app: &mut DrawCraftApp, message: String) {
+    app.view.reading.notice(message.clone());
     app.view.study.status = Some(message);
 }
 
@@ -899,6 +903,8 @@ enum PaletteAction {
     TogglePdfDark,
     FindInNotebook,
     ReadPageText,
+    ReadAllText,
+    StopReadingText,
 }
 
 const PALETTE_ACTIONS: &[(PaletteAction, &str, &str)] = &[
@@ -918,6 +924,8 @@ const PALETTE_ACTIONS: &[(PaletteAction, &str, &str)] = &[
         "Cmd/Ctrl+F",
     ),
     (PaletteAction::ReadPageText, "Read text on this page", ""),
+    (PaletteAction::ReadAllText, "Read text on all pages", ""),
+    (PaletteAction::StopReadingText, "Stop reading text", ""),
     (PaletteAction::ToggleTheme, "Switch light or dark theme", ""),
     (
         PaletteAction::ToggleLeftHanded,
@@ -998,6 +1006,8 @@ fn run_palette_action(app: &mut DrawCraftApp, action: PaletteAction) {
         PaletteAction::Flashcards => app.view.study.flashcards_open = true,
         PaletteAction::FindInNotebook => open_find(app),
         PaletteAction::ReadPageText => read_page_text(app),
+        PaletteAction::ReadAllText => crate::text_reading::start(app),
+        PaletteAction::StopReadingText => crate::text_reading::stop(app),
         PaletteAction::ToggleTheme => {
             let next = match app.session.prefs.theme {
                 drawcraft_doc::UiTheme::Dark => drawcraft_doc::UiTheme::Light,

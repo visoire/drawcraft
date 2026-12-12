@@ -36,6 +36,7 @@ pub mod search_bar;
 pub mod study_ui;
 pub mod stylus;
 pub mod sync_worker;
+pub mod text_reading;
 pub mod theme;
 pub mod toolbar;
 
@@ -236,6 +237,8 @@ pub struct ViewState {
     pub search: search_bar::SearchBarState,
     pub ocr_pending: Option<PendingOcr>,
     pub ocr_next_id: u64,
+    /// The text recognition notice and the run over all pages.
+    pub reading: text_reading::TextReading,
     pub screen: AppScreen,
     pub profile_return_screen: AppScreen,
     pub library_search: String,
@@ -450,6 +453,7 @@ impl Default for ViewState {
         Self {
             search: search_bar::SearchBarState::default(),
             ocr_pending: None,
+            reading: text_reading::TextReading::default(),
             ocr_next_id: 1,
             screen: AppScreen::Home,
             profile_return_screen: AppScreen::Home,
@@ -1691,11 +1695,17 @@ impl DrawCraftApp {
             let Some(pending) = self.view.ocr_pending.take() else {
                 continue;
             };
-            let message = match done.result {
-                Ok(text) => {
-                    let lines = self.session.ocr_store(pending.ticket, text);
-                    study_ui::read_text_message(lines)
-                }
+            let result = match done.result {
+                Ok(text) => Ok(self.session.ocr_store(pending.ticket, text)),
+                Err(reason) => Err(reason),
+            };
+            // A run over all pages only counts; it reports once at the end.
+            let counted = result.as_ref().copied().map_err(|_| ());
+            if self.view.reading.take_job_result(counted).is_some() {
+                continue;
+            }
+            let message = match result {
+                Ok(lines) => study_ui::read_text_message(lines),
                 Err(reason) => reason,
             };
             study_ui::set_status(self, message);
@@ -2359,6 +2369,7 @@ impl DrawCraftApp {
         self.handle_page_clipboard_events(&ctx, &events);
         self.poll_async_file_events_and_drops(&ctx);
         self.poll_ocr_results();
+        text_reading::advance(self, &ctx);
         self.pump_import_queue(&ctx);
         sync_worker::poll_and_tick(self, &ctx, now_ms);
         self.pump_background_autosave(now_s);
