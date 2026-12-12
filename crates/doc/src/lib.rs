@@ -21,6 +21,22 @@ pub use drawcraft_geom::Point;
 use drawcraft_geom::Rect;
 use serde::{Deserialize, Serialize};
 
+/// A place in a notebook that a search result or a quotation points at. It is not stored in
+/// documents.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CitationAnchor {
+    pub notebook_id: String,
+    /// Page index, from `0`.
+    pub page: u32,
+    /// `[x, y, width, height]` in page points; width and height are `0` when only the place of the
+    /// text is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<[f32; 4]>,
+    /// Characters of the quoted passage, as `[start, end)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub char_span: Option<[u32; 2]>,
+}
+
 pub mod study;
 pub use study::{
     Flashcard, MAX_FLASHCARDS, MAX_STUDY_TAPES_PER_PAGE, ReviewGrade, ReviewSchedule,

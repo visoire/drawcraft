@@ -105,7 +105,7 @@ Phase 1 delivers a **production-grade WebAssembly PWA (`apps/drawcraft-web`)** d
 
 ### AI, Research, MCP & A2A Layer (Phase 4 — Strictly Decoupled)
 - **Provider-agnostic & local-first:** Trait-based `LlmProvider`, `EmbeddingProvider`, and `TtsProvider` supporting **Ollama**, **llama.cpp**, **LM Studio**, and external OpenAI/Anthropic/Google-compatible APIs (BYO-key, per-task model routing).
-- **Grounded Citation Engine (planned, Phase 4; `CitationAnchor`, `AudioMarker` and the page-level infinite whiteboard flag do not exist in the code yet):** Every source chunk (PDF page + bounding box/character span, Markdown heading, audio timestamp) carries a stable `CitationAnchor` so AI answers link directly back to the exact page and highlighted passage.
+- **Grounded Citation Engine (planned, Phase 4). `drawcraft_doc::CitationAnchor` (notebook, page, box or character span) exists and the server search returns it; audio timestamps and the page-level infinite whiteboard flag are not part of it:** Every source chunk (PDF page + bounding box/character span, Markdown heading, audio timestamp) carries a stable `CitationAnchor` so AI answers link directly back to the exact page and highlighted passage.
 - **MCP (Model Context Protocol):**
   - **DrawCraft as MCP Server (`drawcraft-cli mcp` / streamable HTTP on `drawcraft-server`):** Exposes safe, permission-checked tools (`list_notebooks`, `search_notes`, `read_page`, `create_flashcards`, `append_summary`) routed through `drawcraft-engine`. Requires explicit `--automation-read-root` and `--automation-write-root`.
   - **DrawCraft as MCP Client:** Connects to external student/research MCP servers (e.g., Zotero, PubMed, local databases).

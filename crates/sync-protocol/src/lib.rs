@@ -64,6 +64,8 @@ pub const FEATURE_PRUNE_TO_LOCAL: &str = "prune_to_local";
 pub const FEATURE_ACCOUNT_TRASH: &str = "account_trash";
 /// Server capability: stores merge bases for three-way notebook merges.
 pub const FEATURE_MERGE_V1: &str = "merge_v1";
+/// The server answers `GET /api/v1/search`.
+pub const FEATURE_SEARCH: &str = "search";
 
 /// Long-poll bounds for `GET /api/v1/sync/wait` (`timeout_ms` is clamped into this range).
 pub const MIN_WAIT_TIMEOUT_MS: u64 = 1_000;
@@ -472,6 +474,27 @@ impl ServerInfoResponse {
     pub fn supports(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)
     }
+}
+
+/// One match of `GET /api/v1/search`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub anchor: drawcraft_doc::CitationAnchor,
+    /// Notebook title.
+    pub title: String,
+    /// `title`, `text`, `pdf` or `card`.
+    pub source: String,
+    pub snippet: String,
+}
+
+/// Answer of `GET /api/v1/search?q=`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SearchResponse {
+    pub hits: Vec<SearchHit>,
+    /// `false` while part of the account is not indexed yet: ask again.
+    pub complete: bool,
+    /// There are more matches than `limit` allowed.
+    pub more: bool,
 }
 
 /// Response of `GET /api/v1/sync/wait`: `changed` is `true` once the account's cursor or

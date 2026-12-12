@@ -529,6 +529,40 @@ impl ServerDb {
         })
     }
 
+    /// Id and cursor of every notebook of `user_id` that is not deleted.
+    pub fn notebook_cursors(&self, user_id: &str) -> Result<Vec<(String, u64)>, DbError> {
+        let rx = self.db.begin_read()?;
+        let table = rx.open_table(NOTEBOOKS)?;
+        let (start, end) = (user_prefix(user_id), user_prefix_end(user_id));
+        let mut out = Vec::new();
+        for item in table.range(start.as_str()..end.as_str())? {
+            let row: StoredNotebookRow = from_json(item?.1.value())?;
+            if !row.deleted {
+                out.push((row.notebook_id, row.cursor));
+            }
+        }
+        Ok(out)
+    }
+
+    /// One stored notebook of `user_id`, or `None` when it does not exist or is deleted.
+    pub fn notebook_document(
+        &self,
+        user_id: &str,
+        notebook_id: &str,
+    ) -> Result<Option<Document>, DbError> {
+        let rx = self.db.begin_read()?;
+        let key = user_key(user_id, notebook_id);
+        let row: StoredNotebookRow = match rx.open_table(NOTEBOOKS)?.get(key.as_str())? {
+            Some(guard) => from_json(guard.value())?,
+            None => return Ok(None),
+        };
+        let blob = rx
+            .open_table(NOTEBOOK_BLOBS)?
+            .get(key.as_str())?
+            .map(|g| g.value().to_vec());
+        decode_stored(&row, blob.as_deref())
+    }
+
     /// Applies one push batch atomically.
     pub fn push_changes(
         &self,

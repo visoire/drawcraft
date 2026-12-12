@@ -21,6 +21,7 @@ use drawcraft_sync_protocol::{
 use crate::auth;
 use crate::config::ServerConfig;
 use crate::db::{DbError, ServerDb, TokenTtls};
+use crate::search::{self, SearchIndex};
 use crate::sync_routes;
 
 const MAX_RATE_LIMIT_BUCKETS: usize = 4096;
@@ -185,6 +186,7 @@ pub struct AppState {
     pub rate_limiter: Arc<AuthRateLimiter>,
     pub discovery: Arc<LocalDiscoveryRegistry>,
     pub sync_notifier: Arc<SyncNotifier>,
+    pub search: Arc<SearchIndex>,
 }
 
 impl AppState {
@@ -196,6 +198,7 @@ impl AppState {
             rate_limiter: Arc::new(AuthRateLimiter::new(Duration::from_secs(60), 30)),
             discovery,
             sync_notifier: Arc::new(SyncNotifier::new()),
+            search: Arc::new(SearchIndex::default()),
         }
     }
 
@@ -490,6 +493,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/auth/refresh", post(auth::refresh))
         .route("/api/v1/auth/logout", post(auth::logout))
         .route("/api/v1/auth/me", get(auth::me))
+        .route("/api/v1/search", get(search::search))
         .route("/api/v1/sync/pull", get(sync_routes::sync_pull))
         .route("/api/v1/sync/wait", get(sync_routes::sync_wait))
         .route("/api/v1/sync/push", post(sync_routes::sync_push))

@@ -1043,6 +1043,7 @@ dependencies = [
  "argon2",
  "axum",
  "clap",
+ "drawcraft-compose",
  "drawcraft-doc",
  "drawcraft-format",
  "drawcraft-sync",
