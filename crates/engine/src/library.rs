@@ -205,6 +205,13 @@ fn is_notebook_file(path: &Path) -> bool {
             })
 }
 
+/// Whether `dir` already is a notebook library with at least one notebook. Opening such a folder
+/// creates nothing.
+#[must_use]
+pub fn is_library_dir(dir: &Path) -> bool {
+    dir.join(LIBRARY_MARKER_FILE).is_file() && !read_library_entries(dir).is_empty()
+}
+
 /// Counts non-empty `.dcraft` / `.ncraft` files in `dir` without creating folders or parsing file contents.
 pub(crate) fn count_ncraft_files_in_dir(dir: &Path) -> usize {
     let Ok(entries) = fs::read_dir(dir) else {

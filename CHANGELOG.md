@@ -5,6 +5,7 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Added
+- `drawcraft-cli mcp` serves notebooks to an assistant (Model Context Protocol over standard input and output): list, read, search, add flashcards and text, undo. It only reaches libraries inside the folder given as `--automation-read-root` and only changes those inside `--automation-write-root`. Details in `docs/MCP.md`.
 - Photos of a sheet of paper can be scanned on the device: select the picture and press "Scan", or use "Scan photo: straighten and clean" in the command palette. The corners are found, the perspective and curled edges are straightened and shadows are removed; Undo brings the photo back. Engine commands `scan.detect` and `scan.process` (`corners`, `flatten`, `even_light`, `look`: `color`, `grayscale`, `blackWhite`). There is no screen for moving the corners by hand yet, and it was only tested on drawn pictures, not on real photos.
 
 ## [1.2.0] - 2026-12-12
