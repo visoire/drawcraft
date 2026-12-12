@@ -40,9 +40,12 @@ The program refuses a file whose size or hash differs.
   data under CC BY-SA 4.0 ("It is allowed ... Allow OCR").
 - **Provenance:** the files and their credit text were read from a local copy of a third-party
   web build that already shipped them (`models/ocr/` with its own `ATTRIBUTION.md`). The size and
-  hash above match that copy. The upstream repository was **not** downloaded or compared; a
-  reviewer with network access should compare the hashes with `robertknight/ocrs-models` before
-  the first release that ships the files.
+  hash above match that copy. The upstream files were **not** downloaded.
+- **Comparison with upstream (2026-12-12):** the hashes above match **no** ONNX file that
+  <https://huggingface.co/robertknight/ocrs> has published (revision `df0edd170279`:
+  detection 2,518,158 bytes, `c15df092...`; recognition 9,713,787 bytes, `3774cdfe...`). Where the
+  local files come from is therefore unconfirmed. **Do not ship them.** A build that ships models
+  should use the upstream files and update the size and hash here and in `crates/ocr`.
 - **Dependencies:** the runtime crates `ocrs` 0.14 and `rten` 0.28 and their 34 dependencies are
   all `MIT OR Apache-2.0` (checked with `cargo metadata`), inside the allowlist of `deny.toml`.
   They are used only when the `ocrs` feature of `drawcraft-ocr` is on.
