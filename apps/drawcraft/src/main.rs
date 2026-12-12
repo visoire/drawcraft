@@ -304,7 +304,7 @@ fn main() -> eframe::Result {
     if let Some(recognizer) = ocr_models::model_folder(library_dir.as_deref())
         .and_then(|folder| ocr_models::load_recognizer(&folder))
     {
-        session.set_recognizer(Some(Arc::clone(&recognizer)));
+        session.set_recognizer(Some(std::sync::Arc::clone(&recognizer)));
         // The window reads pages through a worker thread, so that it stays responsive.
         if let Some((start, poll)) = ocr_models::worker_hooks(recognizer) {
             hooks.ocr_start = Some(start);
