@@ -6,6 +6,8 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ### Fixed
 
+- Web pen input keeps every position the browser collects between two frames. Before, only one per
+  frame reached the canvas, so on an iPad fast handwriting came out flattened and corners cut.
 - The web app starts offline after a single visit. Before, the program files were only cached on the second visit and an offline start stayed on the loading spinner.
 - The loading screen is readable in dark mode, and a start that fails (no connection, missing files) says so and offers Reload instead of spinning.
 - On iPad and iPhone, buttons at the screen edges no longer sit under the home indicator or the notch (safe areas).

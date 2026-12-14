@@ -11,11 +11,13 @@
 )]
 
 pub use audio_ui::{AudioHost, AudioStatus, Playback};
+pub use coalesce::CoalescedMove;
 
 pub mod account_modal;
 mod audio_ui;
 pub mod canvas;
 pub mod chrome;
+mod coalesce;
 pub mod color_picker;
 pub mod customization_modals;
 pub mod export_modal;
@@ -785,6 +787,7 @@ pub enum ClipboardImagePayload {
 }
 
 pub type TabletPollFn = Box<dyn FnMut() -> Vec<stylus::PenSample>>;
+pub type CoalescedMovesFn = Box<dyn FnMut() -> Vec<CoalescedMove>>;
 pub type PenPointerIdFn = Box<dyn Fn() -> Option<u64>>;
 pub type PenEndFn = Box<dyn Fn() -> Option<bool>>;
 pub type BarrelDownFn = Box<dyn Fn() -> bool>;
@@ -877,6 +880,8 @@ pub type PointerIsDirectTouchFn = Box<dyn FnMut() -> bool>;
 #[derive(Default)]
 pub struct PlatformHooks {
     pub tablet_poll: Option<TabletPollFn>,
+    /// Pen positions the host bundled between two move events; see [`CoalescedMove`].
+    pub coalesced_moves: Option<CoalescedMovesFn>,
     pub pen_pointer_id: Option<PenPointerIdFn>,
     pub pen_end: Option<PenEndFn>,
     pub barrel_down: Option<BarrelDownFn>,
@@ -2718,6 +2723,10 @@ impl eframe::App for DrawCraftApp {
         let os_pen_id = self.hooks.pen_pointer_id.as_ref().and_then(|f| f());
         self.stylus
             .sanitize_raw_input(raw_input, os_pen_id, self.hooks.pen_pointer_id.is_some());
+        // After sanitizing, which pairs pointer and touch events by their order.
+        if let Some(poll) = self.hooks.coalesced_moves.as_mut() {
+            coalesce::expand_coalesced_moves(&mut raw_input.events, &poll(), ctx.zoom_factor());
+        }
         if let Some(poll) = self.hooks.tablet_poll.as_mut() {
             let samples = poll();
             if !samples.is_empty() {
