@@ -234,6 +234,20 @@ mod web {
         Ok(())
     }
 
+    /// Replaces the loading overlay with the start-up error from `index.html`, for failures after
+    /// the module has loaded (no usable graphics, for example).
+    pub fn show_start_error() {
+        let Some(document) = web_sys::window().and_then(|win| win.document()) else {
+            return;
+        };
+        if let Some(fatal) = document.get_element_by_id("fatal") {
+            let _ = fatal.set_attribute("style", "display: flex");
+        }
+        if let Some(loader) = document.get_element_by_id("loading") {
+            loader.remove();
+        }
+    }
+
     #[wasm_bindgen]
     pub struct WebHandle {
         runner: eframe::WebRunner,
@@ -257,4 +271,4 @@ mod web {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use web::{WebHandle, start_on_canvas};
+pub use web::{WebHandle, show_start_error, start_on_canvas};

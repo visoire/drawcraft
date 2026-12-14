@@ -6,6 +6,8 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ### Fixed
 
+- Web: when the app cannot start (no usable graphics, for example), an error with a Reload
+  button replaces the loading spinner that never ended.
 - Web pen input keeps every position the browser collects between two frames. Before, only one per
   frame reached the canvas, so on an iPad fast handwriting came out flattened and corners cut.
 - The web app starts offline after a single visit. Before, the program files were only cached on the second visit and an offline start stayed on the loading spinner.

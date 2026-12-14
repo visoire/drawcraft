@@ -13,7 +13,12 @@ fn main() {
     console_error_panic_hook::set_once();
     wasm_bindgen_futures::spawn_local(async {
         let runner = eframe::WebRunner::new();
-        let _ = drawcraft_web::start_on_canvas(&runner, "the_canvas_id").await;
+        if drawcraft_web::start_on_canvas(&runner, "the_canvas_id")
+            .await
+            .is_err()
+        {
+            drawcraft_web::show_start_error();
+        }
     });
 }
 
