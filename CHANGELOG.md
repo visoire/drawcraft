@@ -4,6 +4,11 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Changed
+
+- The empty workspace shows a new solid, coloured folder illustration instead of the grey line
+  drawing.
+
 ### Fixed
 
 - Touch screens: menu rows, tool buttons and the page sidebar buttons are at least 44 px.
