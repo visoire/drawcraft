@@ -783,6 +783,15 @@ fn paint_page_sheet_contents(
     } else {
         page.paper_template
     };
+    let cropped;
+    let page = if page.is_board() {
+        let aspect = f64::from(sheet_rect.aspect_ratio());
+        let doc_id = &app.session.doc.id;
+        cropped = crate::board_thumb::page(ui.ctx(), doc_id, opts.page_idx, page, aspect);
+        &*cropped
+    } else {
+        page
+    };
     paint_paper_preview_colors(
         ui.painter(),
         sheet_rect,

@@ -533,8 +533,8 @@ fn draw_new_cta_pill(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                 app,
                 "Whiteboard",
                 "SketchBlank",
-                Some(1600),
-                Some(1200),
+                Some(drawcraft_doc::BOARD_SIDE),
+                Some(drawcraft_doc::BOARD_SIDE),
                 false,
             );
         }
@@ -2351,6 +2351,14 @@ fn paint_notebook_card_showcase(
         Color32::from_black_alpha(18),
     );
     doc.with_resolved_page(0, |first_page| {
+        let cropped;
+        let first_page = if first_page.is_board() {
+            let aspect = f64::from(sheet_rect.aspect_ratio());
+            cropped = crate::board_thumb::page(ui.ctx(), &doc.id, 0, first_page, aspect);
+            &*cropped
+        } else {
+            first_page
+        };
         let has_backdrop =
             first_page.pdf_backdrop.is_some() || first_page.custom_image_backdrop.is_some();
         let is_pdf = first_page.pdf_backdrop.is_some();

@@ -12,6 +12,8 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ### Changed
 
+- A new whiteboard is paper without edges: it opens in the middle at full size, and exports and
+  previews show the part you wrote on. Whiteboards made earlier stay ordinary pages.
 - Settings are simpler: one card layout with switches, one-line navigation, App Scale as a
   plus/minus stepper, and diagnostics folded under Pen & Stylus.
 - Empty Favorites, Marketplace and Trash show solid, coloured illustrations too.

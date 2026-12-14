@@ -15,6 +15,7 @@ pub use coalesce::CoalescedMove;
 
 pub mod account_modal;
 mod audio_ui;
+mod board_thumb;
 pub mod canvas;
 pub mod chrome;
 mod coalesce;

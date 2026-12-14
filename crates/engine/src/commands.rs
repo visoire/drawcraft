@@ -5324,7 +5324,7 @@ impl Session {
         } else {
             std::collections::HashMap::new()
         };
-        export_notebook_pdf_pages_full(&self.doc, ordered, mode, &|page| {
+        export_notebook_pdf_pages_full(&self.doc.with_boards_cropped(), ordered, mode, &|page| {
             runs.get(&page).cloned().unwrap_or_default()
         })
     }
@@ -5635,6 +5635,7 @@ fn resolve_page_snapshot(
     session
         .doc
         .document_for_page(idx)
+        .map(|page| page.with_boards_cropped().into_owned())
         .ok_or_else(|| invalid(id, "page index out of bounds"))
 }
 

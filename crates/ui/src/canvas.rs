@@ -28,6 +28,9 @@ pub(crate) fn page_affine(app: &DrawCraftApp) -> Affine2 {
 }
 
 fn compute_fit_view(app: &DrawCraftApp, rect: Rect) -> (f32, [f64; 2]) {
+    if app.session.doc.is_board() {
+        return compute_board_view(app, rect);
+    }
     let w = f32::from(app.session.doc.width as u16).max(64.0);
     let h = f32::from(app.session.doc.height as u16).max(64.0);
     let pad = 40.0_f32;
@@ -37,6 +40,30 @@ fn compute_fit_view(app: &DrawCraftApp, rect: Rect) -> (f32, [f64; 2]) {
     let ox = f64::from(rect.center().x) - f64::from(w) * f64::from(scale) * 0.5;
     let oy = f64::from(rect.center().y) - f64::from(h) * f64::from(scale) * 0.5;
     (scale, [ox, oy])
+}
+
+/// A whiteboard opens at full size in its middle. With content, the view is centred on it and
+/// zoomed out only as far as needed to show all of it.
+fn compute_board_view(app: &DrawCraftApp, rect: Rect) -> (f32, [f64; 2]) {
+    let doc = &app.session.doc;
+    let middle = f64::from(drawcraft_doc::BOARD_SIDE) * 0.5;
+    let mut center = [middle, middle];
+    let mut scale = 1.0_f32;
+    let bounds = doc
+        .pages
+        .get(doc.active_page_index())
+        .and_then(drawcraft_doc::NotebookPage::content_bounds);
+    if let Some(b) = bounds {
+        center = [b.x + b.w * 0.5, b.y + b.h * 0.5];
+        let fit_w = (rect.width() - 80.0).max(100.0) / (b.w.max(1.0) as f32);
+        let fit_h = (rect.height() - 80.0).max(100.0) / (b.h.max(1.0) as f32);
+        scale = fit_w.min(fit_h).clamp(0.15, 1.0);
+    }
+    let pan = [
+        f64::from(rect.center().x) - center[0] * f64::from(scale),
+        f64::from(rect.center().y) - center[1] * f64::from(scale),
+    ];
+    (scale, pan)
 }
 
 /// The view a "fit page" produced, and the canvas size it was made for.
@@ -150,6 +177,36 @@ struct PaperCacheKey {
     height: u32,
     color_key: (UiTheme, bool, PaperColor),
     zoom_bits: u32,
+    /// Which part of a whiteboard the markings were made for; `(0, 0)` for a page.
+    tile: (i64, i64),
+}
+
+/// Whiteboard markings are made for the visible part plus this much around it, in page points.
+const BOARD_TILE: f64 = 512.0;
+
+/// The part of the page that needs paper markings, as `[min_x, min_y, max_x, max_y]`, and the
+/// tile it belongs to. A page is always marked whole.
+fn marked_area(p: &egui::Painter, doc: &Document, xf: Affine2) -> ([f64; 4], (i64, i64)) {
+    if !doc.is_board() {
+        return (
+            [0.0, 0.0, f64::from(doc.width), f64::from(doc.height)],
+            (0, 0),
+        );
+    }
+    let clip = p.clip_rect();
+    let min = xf.to_page(Point::new(f64::from(clip.min.x), f64::from(clip.min.y)));
+    let max = xf.to_page(Point::new(f64::from(clip.max.x), f64::from(clip.max.y)));
+    let tile = (
+        (min.x / BOARD_TILE).floor() as i64,
+        (min.y / BOARD_TILE).floor() as i64,
+    );
+    let area = [
+        min.x - BOARD_TILE,
+        min.y - BOARD_TILE,
+        max.x + BOARD_TILE,
+        max.y + BOARD_TILE,
+    ];
+    (area, tile)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -354,14 +411,24 @@ fn push_paper_line(shapes: &mut Vec<Shape>, a: Pos2, b: Pos2, stroke: Stroke) {
     shapes.push(Shape::line_segment([a, b], stroke));
 }
 
-fn build_dotted_shapes(w: f64, h: f64, line_c: Color32, xf: Affine2) -> Vec<Shape> {
-    let step = 24.0;
+fn build_dotted_shapes(
+    w: f64,
+    h: f64,
+    visible: [f64; 4],
+    line_c: Color32,
+    xf: Affine2,
+) -> Vec<Shape> {
+    // Far zoomed out, every second dot is enough to read as dotted paper.
+    let step = if xf.scale < 0.5 { 48.0 } else { 24.0 };
+    let [min_x, min_y, max_x, max_y] = visible;
+    let first = |min: f64| ((min / step).floor() * step).max(step);
+    let (w, h) = ((max_x + step).min(w), (max_y + step).min(h));
     let r = (1.25 * app_scale(xf)).clamp(0.7, 2.5);
     let mut out = Vec::new();
     let mut mesh = Mesh::default();
-    let mut y = step;
+    let mut y = first(min_y);
     while y <= h - step {
-        let mut x = step;
+        let mut x = first(min_x);
         while x <= w - step {
             if mesh.vertices.len() + 7 > MAX_BATCH_VERTICES {
                 out.push(Shape::mesh(Arc::new(std::mem::take(&mut mesh))));
@@ -394,6 +461,7 @@ fn build_paper_markings(
     let h = f64::from(doc.height);
     let lw = (1.0 * app_scale(xf)).clamp(0.6, 2.0);
     let mut shapes = Vec::new();
+    let (visible, _) = marked_area(p, doc, xf);
 
     match doc.paper_template {
         PaperTemplate::Blank => {}
@@ -443,7 +511,7 @@ fn build_paper_markings(
                 x += step;
             }
         }
-        PaperTemplate::Dotted => return build_dotted_shapes(w, h, line_c, xf),
+        PaperTemplate::Dotted => return build_dotted_shapes(w, h, visible, line_c, xf),
         PaperTemplate::Cornell => {
             let header_y = 110.0_f64.min(h * 0.25);
             let footer_y = (h - 200.0).max(header_y + 60.0);
@@ -558,7 +626,13 @@ fn draw_paper_template(
     xf: Affine2,
 ) {
     let bg = to_color32(colors.background);
-    paint_page_sheet_base(p, page_rect, bg);
+    let board = app.session.doc.is_board();
+    if board {
+        // A whiteboard is paper all over: no sheet, no edges, no desk around it.
+        p.rect_filled(p.clip_rect(), CornerRadius::ZERO, bg);
+    } else {
+        paint_page_sheet_base(p, page_rect, bg);
+    }
 
     let (auto_contrast, paper_color) = crate::effective_doc_ink_context(app);
     let key = PaperCacheKey {
@@ -571,6 +645,7 @@ fn draw_paper_template(
         height: app.session.doc.height,
         color_key: (app.session.prefs.theme, auto_contrast, paper_color),
         zoom_bits: app.view.zoom.to_bits(),
+        tile: marked_area(p, &app.session.doc, xf).1,
     };
     let cache = &mut app.canvas_cache.paper;
     if cache.key.as_ref() == Some(&key) {
@@ -599,6 +674,9 @@ fn draw_paper_template(
 
     for shape in &cache.shapes {
         p.add(shape.clone());
+    }
+    if board {
+        return;
     }
 
     p.add(Shape::Rect(
@@ -1554,7 +1632,11 @@ fn ruler_geometry(app: &DrawCraftApp) -> (Point, Point, Point, f64, f64) {
     let length = if app.view.ruler_length.is_finite() && app.view.ruler_length > 0.0 {
         app.view.ruler_length
     } else {
-        f64::from(app.session.doc.width) * 0.72
+        if app.session.doc.is_board() {
+            1150.0
+        } else {
+            f64::from(app.session.doc.width) * 0.72
+        }
     };
     let depth = if app.view.ruler_depth.is_finite() && app.view.ruler_depth > 0.0 {
         app.view.ruler_depth

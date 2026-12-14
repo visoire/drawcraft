@@ -37,6 +37,9 @@ pub struct CitationAnchor {
     pub char_span: Option<[u32; 2]>,
 }
 
+mod board;
+pub use board::BOARD_SIDE;
+
 pub mod study;
 pub use study::{
     Flashcard, MAX_FLASHCARDS, MAX_STUDY_TAPES_PER_PAGE, ReviewGrade, ReviewSchedule,
