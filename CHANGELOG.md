@@ -6,6 +6,7 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ### Changed
 
+- The pen cursor over the page is a plain gray dot instead of a ring with crosshair ticks.
 - Colors sit in the top bar with a `+` button that adds more (collected in a "My Colors"
   palette). The floating color bar beside the page is gone; hold or right-click a color for
   palettes and editing.
