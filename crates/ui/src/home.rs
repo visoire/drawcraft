@@ -1874,6 +1874,8 @@ fn draw_trash_card(
                 .max_rect(actions_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
+        // Tight, so the longer "Delete forever?" stays inside the card.
+        footer_ui.spacing_mut().item_spacing.x = 6.0;
         if icon_button(&mut footer_ui, Icon::Undo, Some("Restore"), true, true, t)
             .on_hover_text("Restore this notebook to your library")
             .clicked()
