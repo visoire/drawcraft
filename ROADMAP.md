@@ -26,7 +26,11 @@ Installable offline PWA for iPadOS Safari, Android tablets and desktop browsers,
 - Audio recording linked to the ink (web app, device-local), scanning a photo of a sheet, a page that can grow while writing, search over all notebooks on the sync server, MCP server in the CLI, recognition models on the public web app.
 - Open from this release: a search screen for the server search, recordings in notebook files and sync, checks on real hardware.
 
-## Next (v1.4)
+## v1.4.0
+- Frontend and iPad pass: ink that keeps up with the pen, endless whiteboards, touch targets and safe areas, simpler settings, colors in the top bar, delete for good in Trash, optional modern folder styles, offline start and start-up error messages.
+- Open from this release: checks on a real iPad with Apple Pencil; finger and stylus are told apart reliably only in Safari.
+
+## Next (v1.5)
 - Floating tool-options bar, lasso filters, eraser sub-modes, page-sidebar outline and bookmark tabs, scroll direction, toolbar customization.
 - Real hardware verification on iPad with Apple Pencil and Magic Keyboard.
 - Further candidates, compared with the current app: [`docs/PARITY_BACKLOG.md`](docs/PARITY_BACKLOG.md).
@@ -36,7 +40,7 @@ Installable offline PWA for iPadOS Safari, Android tablets and desktop browsers,
 - Open: native iPadOS / Android shells through `drawcraft-ffi`; storing sign-in tokens in the system keychain; byte-range transfer of large attachments.
 
 ## Phase 3 - Hybrid canvas and capture
-Infinite whiteboard mode (a page that grows right and down exists), math tools, a live camera scanner (scanning of photos exists).
+A canvas beyond the 8192-point whiteboard, math tools, a live camera scanner (scanning of photos exists).
 
 ## Phase 4 - Grounded AI
 Local-first AI research, MCP and agent integrations with strict read / write roots.

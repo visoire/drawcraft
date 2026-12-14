@@ -4,12 +4,13 @@ A notebook and handwriting studio written in pure Rust. It runs in the browser a
 
 License: `MIT OR Apache-2.0`. You may use, copy, modify and redistribute it freely under either license.
 
-## Features (v1.3.0)
+## Features (v1.4.0)
 - **Ink:** fountain pen, ball pen, brush, pencil, highlighter; pressure and tilt; stabilization presets; draw-and-hold shapes; whole-stroke and precision eraser; lasso; ruler; laser pointer.
 - **Pages:** paper templates and tints, custom image or PDF backgrounds, page sizes and orientation, add / duplicate / rotate / delete / bookmark pages, page thumbnails.
+- **Whiteboards:** paper without edges; exports and previews show the part you wrote on.
 - **Content:** text boxes, images, shapes, stickers, study tape (tap to reveal), flashcards with spaced repetition.
 - **PDF:** import as a protected base layer, annotate, export with vector ink; PNG, SVG and `.dcraft` export.
-- **Library:** nested folders, favorites (notebooks and folders), tags, search, grid and list, trash with 30-day restore, backups as `.dcraftpkg`.
+- **Library:** nested folders, favorites (notebooks and folders), tags, search, grid and list, trash with 30-day restore or delete for good, backups as `.dcraftpkg`, optional modern folder styles.
 - **Import:** PDF, Word (`.docx`), `.goodnotes` notebooks and backup `.zip` files (pages from embedded PDFs; handwriting strokes of the source app are not converted), pictures, document-scan cleanup.
 - **Apple Pencil and keyboard:** palm rejection, finger pans while the Pencil draws, side-button pen/eraser toggle, `Cmd` shortcuts, 44 px touch targets.
 - **Offline first:** OPFS storage with IndexedDB fallback, saved only after a durable write; light and dark themes; zero telemetry.

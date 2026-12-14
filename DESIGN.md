@@ -44,7 +44,7 @@ All colors live in `drawcraft-color` (`Tokens::light()` / `Tokens::dark()`). Nev
 - **Fonts (Local SIL OFL only — zero CDN requests):**
   - UI Sans: `Inter` / `Geist` (clean, legible on Retina iPad displays)
   - Monospace / Numeric: `Geist Mono` with `tabular-nums` for page counters (`12 / 148`), zoom (`125%`), stroke widths (`1.5 pt`), and study timers.
-- **Hierarchy:** Sentence case throughout; concise plain-English labels; inline non-jargon subtitles on settings cards explaining *what a setting adjusts* and *how it changes writing feel*.
+- **Hierarchy:** Sentence case throughout; concise plain-English labels; a setting is one line, and what it does goes in its hover hint.
 - **Icons:** Exclusively locally vendored **Lucide 24×24 rounded outline SVGs** (`ISC`, recorded in `ATTRIBUTION.md`), tinted dynamically from active theme tokens. Never draw ad-hoc replacement icons by hand.
 
 ---
@@ -84,3 +84,10 @@ All colors live in `drawcraft-color` (`Tokens::light()` / `Tokens::dark()`). Nev
 - **Dialogs:** title and a quiet close only (no badge icon, no subtitle); secondary buttons are ghost; New Notebook is a flat 600 px dialog (cover / paper cards, title field, Size and Color rows split by a hairline, template shelf). Folder `Color` and `Icon` grids share one 9 x 37 px lattice so switching tabs never shifts anything.
 - **Editor:** the active notebook tab is marked with a 2 px accent underline instead of an outlined box; selected icon buttons use a tint only (no accent outline).
 - **Empty states:** original illustrations (`crates/ui/assets/illustrations/`), no halo circles. all four (Documents, Favorites, Marketplace, Trash) are solid, coloured compositions that match the folder tiles.
+
+### 2026-12-14 notes (supersede older wording above where they differ)
+- **Settings (`settings_ui.rs`):** a small group title above one card of single-line rows, label left, control right: switch, segmented switch, stepper, slider or check mark. No icons, badges or paragraphs inside cards. The library's Settings page and the editor drawer share these cards.
+- **Modern folders (`modern_folder.rs`):** optional (off by default), three styles: Graphite (matte, tinted by a folder's own color), Color (soft gradients) and Glass (frosted front). Our own drawing: back panel with a small tab, a sheet of paper, a front flap with a curved tab.
+- **Pen cursor:** a plain gray dot the size of the nib.
+- **Whiteboard:** paper to every edge, no sheet shadow; previews and exports are cropped to the content.
+- **Favorite:** solid yellow star. **Hover:** notebooks and folders lift onto a card.

@@ -4,6 +4,8 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-14
+
 ### Added
 
 - Settings: "Modern folders" draws library folders as layered panels with a sheet of paper, in
@@ -13,7 +15,7 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ### Changed
 
-- Writing keeps up with the pen: the default smoothing averages 3 samples instead of 10. In a
+- Writing keeps up with the pen: pens smooth over 3 samples instead of 10 (saved notebooks are unchanged). In a
   measurement with 60 samples a second the ink trailed about 6 px behind the pen instead of 24 px,
   and shaky lines came out as steady as before.
 - A new whiteboard is paper without edges: it opens in the middle at full size, and exports and
