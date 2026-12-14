@@ -40,6 +40,7 @@ pub mod profile_screen;
 mod scan;
 mod scan_review;
 pub mod search_bar;
+mod settings_ui;
 pub mod study_ui;
 pub mod stylus;
 pub mod sync_worker;

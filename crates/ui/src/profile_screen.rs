@@ -121,6 +121,9 @@ fn draw_profile_header(
                         }
                     }
 
+                    if !summary.signed_in {
+                        return;
+                    }
                     let dot_color = crate::home::workspace_status_dot_color(app, t);
                     let status_label = if !summary.signed_in || !summary.viewing_cloud {
                         "Local Only"
@@ -201,7 +204,7 @@ fn draw_compact_layout(
         let options = [
             SwitchOption::new(
                 Some(Icon::Palette),
-                Some("Studio"),
+                Some("General"),
                 "Appearance & study",
                 true,
             ),
@@ -250,7 +253,7 @@ fn draw_compact_layout(
         let options = [
             SwitchOption::new(
                 Some(Icon::Palette),
-                Some("Studio"),
+                Some("General"),
                 "Appearance, study & scale",
                 true,
             ),
@@ -313,257 +316,96 @@ fn draw_sidebar_rail(
     summary: &SyncStatusSummary,
     t: &Tokens,
 ) {
-    draw_identity_summary_card(ui, summary, t);
-    ui.add_space(10.0);
-
-    egui::Frame::new()
-        .fill(t.toolbar_bg)
-        .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.0;
-            if summary.signed_in {
-                let items = [
-                    (
-                        ProfileSection::Appearance,
-                        Icon::Palette,
-                        "Appearance & Study",
-                        "Theme, iPadOS writing & app scale",
-                    ),
-                    (
-                        ProfileSection::Pen,
-                        Icon::FountainPen,
-                        "Pen & Stylus",
-                        "Stabilization & Apple Pencil",
-                    ),
-                    (
-                        ProfileSection::Telemetry,
-                        Icon::Telemetry,
-                        "Telemetry & Keys",
-                        "Live stylus data & shortcuts",
-                    ),
-                    (
-                        ProfileSection::Workspaces,
-                        Icon::Inbox,
-                        "Local & Workspaces",
-                        "Cloud & local profiles",
-                    ),
-                    (
-                        ProfileSection::Profile,
-                        Icon::Account,
-                        "Profile",
-                        "Display name, @username & email",
-                    ),
-                    (
-                        ProfileSection::Security,
-                        Icon::Reset,
-                        "Security",
-                        "Password & active session",
-                    ),
-                    (
-                        ProfileSection::SyncServer,
-                        Icon::Sync,
-                        "Sync & Server",
-                        "Sync state & server URL",
-                    ),
-                ];
-                for (sec, icon, title, subtitle) in items {
-                    let active = app.view.account.profile_section == sec;
-                    if draw_rail_nav_button(ui, icon, title, subtitle, active, t) {
-                        app.view.account.profile_section = sec;
-                    }
-                }
-            } else {
-                let items = [
-                    (
-                        SignedOutProfileSection::Appearance,
-                        Icon::Palette,
-                        "Appearance & Study",
-                        "Theme, iPadOS writing & app scale",
-                    ),
-                    (
-                        SignedOutProfileSection::Pen,
-                        Icon::FountainPen,
-                        "Pen & Stylus",
-                        "Stabilization & Apple Pencil",
-                    ),
-                    (
-                        SignedOutProfileSection::Telemetry,
-                        Icon::Telemetry,
-                        "Telemetry & Keys",
-                        "Live stylus data & shortcuts",
-                    ),
-                    (
-                        SignedOutProfileSection::LocalWorkspaces,
-                        Icon::Inbox,
-                        "Local Workspaces",
-                        "Offline profiles on this device",
-                    ),
-                    (
-                        SignedOutProfileSection::CloudAccount,
-                        Icon::Server,
-                        "Cloud Account",
-                        "Sign in, sign up, or sync",
-                    ),
-                ];
-                for (sec, icon, title, subtitle) in items {
-                    let active = app.view.account.signed_out_section == sec;
-                    if draw_rail_nav_button(ui, icon, title, subtitle, active, t) {
-                        app.view.account.signed_out_section = sec;
-                    }
-                }
+    ui.spacing_mut().item_spacing.y = 4.0;
+    if summary.signed_in {
+        let items = [
+            (ProfileSection::Appearance, Icon::Palette, "General"),
+            (ProfileSection::Pen, Icon::FountainPen, "Pen & Stylus"),
+            (ProfileSection::Workspaces, Icon::Inbox, "Workspaces"),
+            (ProfileSection::Profile, Icon::Account, "Profile"),
+            (ProfileSection::Security, Icon::Reset, "Security"),
+            (ProfileSection::SyncServer, Icon::Sync, "Sync & Server"),
+        ];
+        for (sec, icon, title) in items {
+            let section = app.view.account.profile_section;
+            let active = section == sec
+                || (sec == ProfileSection::Pen && section == ProfileSection::Telemetry);
+            if draw_rail_nav_button(ui, icon, title, active, t) {
+                app.view.account.profile_section = sec;
             }
-        });
-}
-
-fn draw_identity_summary_card(ui: &mut egui::Ui, summary: &SyncStatusSummary, t: &Tokens) {
-    egui::Frame::new()
-        .fill(t.toolbar_bg)
-        .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 6.0;
-
-            let (primary, secondary, monogram) = if summary.signed_in {
-                let disp = summary
-                    .display_name
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .or(summary.username.as_deref())
-                    .unwrap_or("Account")
-                    .to_string();
-                let handle = summary
-                    .username
-                    .as_deref()
-                    .map_or_else(String::new, |u| format!("@{u}"));
-                let mono = disp
-                    .chars()
-                    .find(|c| c.is_alphanumeric())
-                    .map_or_else(|| "U".to_string(), |c| c.to_uppercase().collect());
-                (disp, handle, mono)
-            } else {
-                let nick = summary
-                    .active_local_profile_name
-                    .clone()
-                    .unwrap_or_else(|| "Personal".to_string());
-                let mono = nick
-                    .chars()
-                    .find(|c| c.is_alphanumeric())
-                    .map_or_else(|| "L".to_string(), |c| c.to_uppercase().collect());
-                (nick, String::new(), mono)
-            };
-
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                let (avatar_rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-                ui.painter()
-                    .circle_filled(avatar_rect.center(), 20.0, t.accent_soft);
-                ui.painter().circle_stroke(
-                    avatar_rect.center(),
-                    20.0,
-                    Stroke::new(1.2, t.accent.gamma_multiply(0.45)),
-                );
-                ui.painter().text(
-                    avatar_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    monogram,
-                    egui::FontId::proportional(16.0),
-                    t.accent,
-                );
-
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(primary)
-                                .size(13.5)
-                                .strong()
-                                .color(t.text),
-                        )
-                        .wrap(),
-                    );
-                    if !secondary.is_empty() {
-                        ui.label(
-                            egui::RichText::new(secondary)
-                                .size(11.5)
-                                .monospace()
-                                .color(t.text_muted),
-                        );
-                    }
-                });
-            });
-
-            if let Some(email) = summary.email.as_deref().filter(|s| !s.trim().is_empty()) {
-                draw_hairline(ui, t);
-                ui.add(
-                    egui::Label::new(egui::RichText::new(email).size(11.0).color(t.text_muted))
-                        .wrap(),
-                );
+        }
+    } else {
+        let items = [
+            (
+                SignedOutProfileSection::Appearance,
+                Icon::Palette,
+                "General",
+            ),
+            (
+                SignedOutProfileSection::Pen,
+                Icon::FountainPen,
+                "Pen & Stylus",
+            ),
+            (
+                SignedOutProfileSection::LocalWorkspaces,
+                Icon::Inbox,
+                "This Device",
+            ),
+            (
+                SignedOutProfileSection::CloudAccount,
+                Icon::Server,
+                "Cloud Account",
+            ),
+        ];
+        for (sec, icon, title) in items {
+            let section = app.view.account.signed_out_section;
+            let active = section == sec
+                || (sec == SignedOutProfileSection::Pen
+                    && section == SignedOutProfileSection::Telemetry);
+            if draw_rail_nav_button(ui, icon, title, active, t) {
+                app.view.account.signed_out_section = sec;
             }
-        });
+        }
+    }
 }
 
 fn draw_rail_nav_button(
     ui: &mut egui::Ui,
     icon: Icon,
     title: &str,
-    subtitle: &str,
     selected: bool,
     t: &Tokens,
 ) -> bool {
-    let fill = if selected {
-        t.accent_soft
-    } else {
-        egui::Color32::TRANSPARENT
-    };
-    let border = Stroke::NONE;
-    let title_color = t.text;
-
-    let resp = egui::Frame::new()
-        .fill(fill)
-        .stroke(border)
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                paint_icon(
-                    ui.painter(),
-                    ir,
-                    icon,
-                    if selected { t.accent } else { t.text_muted },
-                );
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(title)
-                                .size(12.5)
-                                .strong()
-                                .color(title_color),
-                        )
-                        .selectable(false),
-                    );
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(subtitle).size(10.5).color(t.text_muted),
-                        )
-                        .selectable(false)
-                        .wrap(),
-                    );
-                });
-            });
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    resp.clicked()
+    let height = crate::icons::min_target(ui.ctx(), 38.0);
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, title));
+    if ui.is_rect_visible(rect) {
+        let fill = if selected {
+            t.accent_soft
+        } else if resp.hovered() {
+            t.ghost_hover
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(10), fill);
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 20.0, rect.center().y),
+            Vec2::splat(16.0),
+        );
+        let tint = if selected { t.accent } else { t.text_muted };
+        paint_icon(p, icon_rect, icon, tint);
+        p.text(
+            egui::pos2(rect.left() + 38.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            title,
+            egui::FontId::proportional(13.0),
+            t.text,
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 fn draw_active_section_content(
@@ -628,27 +470,14 @@ fn draw_active_section_content(
             }
             ProfileSection::Appearance => {
                 crate::inspector::draw_appearance_card(app, ui, t);
-                ui.add_space(10.0);
+                ui.add_space(14.0);
                 crate::study_ui::draw_study_prefs_card(app, ui, t);
-                ui.add_space(10.0);
-                crate::inspector::draw_app_scale_card(app, ui, t);
-                ui.add_space(10.0);
+                ui.add_space(14.0);
                 crate::study_ui::draw_pdf_filter_card(app, ui, t);
             }
-            ProfileSection::Pen => {
-                let kind = app.session.active_pen_kind();
-                crate::inspector::draw_live_stroke_preview(app, ui, kind, t);
-                ui.add_space(10.0);
-                crate::inspector::draw_pen_smoothing_card(app, ui, kind, t);
-                if app.is_stylus_connected() {
-                    ui.add_space(10.0);
-                    crate::inspector::draw_stylus_shortcuts_card(app, ui, t);
-                }
-            }
-            ProfileSection::Telemetry => {
-                crate::inspector::draw_live_telemetry_card(app, ui, t);
-                ui.add_space(10.0);
-                crate::inspector::draw_shortcuts_card(ui, t);
+            ProfileSection::Pen | ProfileSection::Telemetry => {
+                let open = app.view.account.profile_section == ProfileSection::Telemetry;
+                draw_pen_page(app, ui, open, t);
             }
         }
     } else {
@@ -729,27 +558,15 @@ fn draw_active_section_content(
             }
             SignedOutProfileSection::Appearance => {
                 crate::inspector::draw_appearance_card(app, ui, t);
-                ui.add_space(10.0);
+                ui.add_space(14.0);
                 crate::study_ui::draw_study_prefs_card(app, ui, t);
-                ui.add_space(10.0);
-                crate::inspector::draw_app_scale_card(app, ui, t);
-                ui.add_space(10.0);
+                ui.add_space(14.0);
                 crate::study_ui::draw_pdf_filter_card(app, ui, t);
             }
-            SignedOutProfileSection::Pen => {
-                let kind = app.session.active_pen_kind();
-                crate::inspector::draw_live_stroke_preview(app, ui, kind, t);
-                ui.add_space(10.0);
-                crate::inspector::draw_pen_smoothing_card(app, ui, kind, t);
-                if app.is_stylus_connected() {
-                    ui.add_space(10.0);
-                    crate::inspector::draw_stylus_shortcuts_card(app, ui, t);
-                }
-            }
-            SignedOutProfileSection::Telemetry => {
-                crate::inspector::draw_live_telemetry_card(app, ui, t);
-                ui.add_space(10.0);
-                crate::inspector::draw_shortcuts_card(ui, t);
+            SignedOutProfileSection::Pen | SignedOutProfileSection::Telemetry => {
+                let open =
+                    app.view.account.signed_out_section == SignedOutProfileSection::Telemetry;
+                draw_pen_page(app, ui, open, t);
             }
         }
     }
@@ -766,6 +583,32 @@ fn draw_active_section_content(
         draw_status_banner(ui, BannerTone::Error, err, t);
     }
     render_auth_banners(app, ui, t);
+}
+
+fn draw_pen_page(app: &mut DrawCraftApp, ui: &mut egui::Ui, open_extras: bool, t: &Tokens) {
+    let kind = app.session.active_pen_kind();
+    crate::inspector::draw_live_stroke_preview(app, ui, kind, t);
+    ui.add_space(14.0);
+    crate::inspector::draw_pen_smoothing_card(app, ui, kind, t);
+    if app.is_stylus_connected() {
+        ui.add_space(14.0);
+        crate::inspector::draw_stylus_shortcuts_card(app, ui, t);
+    }
+    ui.add_space(14.0);
+    egui::CollapsingHeader::new(
+        egui::RichText::new("Diagnostics & shortcuts")
+            .size(12.0)
+            .strong()
+            .color(t.text_muted),
+    )
+    .id_salt("drawcraft_settings_extras")
+    .default_open(open_extras)
+    .show_unindented(ui, |ui| {
+        ui.add_space(6.0);
+        crate::inspector::draw_live_telemetry_card(app, ui, t);
+        ui.add_space(10.0);
+        crate::inspector::draw_shortcuts_card(ui, t);
+    });
 }
 
 fn draw_signed_in_workspaces_section(

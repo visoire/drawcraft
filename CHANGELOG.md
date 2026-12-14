@@ -12,6 +12,8 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ### Changed
 
+- Settings are simpler: one card layout with switches, one-line navigation, App Scale as a
+  plus/minus stepper, and diagnostics folded under Pen & Stylus.
 - Empty Favorites, Marketplace and Trash show solid, coloured illustrations too.
 - A favorite has a solid yellow star. Notebooks and folders lift onto a card under the pointer.
 - The pen cursor over the page is a plain gray dot instead of a ring with crosshair ticks.

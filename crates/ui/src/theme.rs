@@ -500,6 +500,10 @@ mod tests {
         app.view.inspector_open = true;
         app.view.settings_tab = SettingsTab::Appearance;
         let _ = run_app_frame(&ctx, &mut app);
+        // The drawer slides in from the edge; its right-aligned controls appear once it has settled.
+        for _ in 0..30 {
+            let _ = run_app_frame(&ctx, &mut app);
+        }
         let editor_dark = run_app_frame(&ctx, &mut app);
         assert!(editor_dark.contains("Appearance"));
         assert!(editor_dark.contains("Dark"));

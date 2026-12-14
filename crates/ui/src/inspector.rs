@@ -144,141 +144,40 @@ pub(crate) fn draw_live_stroke_preview(
     );
 }
 
-fn draw_smoothing_preset_card(
-    ui: &mut egui::Ui,
-    preset: StabilizationPreset,
-    selected: bool,
-    t: &Tokens,
-) -> bool {
-    let card_id = ui.make_persistent_id(("drawcraft_stab_preset_card", preset));
-    let hover_mem_id = card_id.with("hov_mem");
-    let prev_hovered = ui
-        .ctx()
-        .data(|d| d.get_temp::<bool>(hover_mem_id))
-        .unwrap_or(false);
-    let select_t = crate::motion::hover_factor(ui.ctx(), card_id.with("sel"), selected);
-    let hover_t =
-        crate::motion::hover_factor(ui.ctx(), card_id.with("hov"), prev_hovered && !selected);
-
-    let rest_fill = crate::motion::lerp_color(t.panel_bg, t.border.gamma_multiply(0.30), hover_t);
-    let fill = crate::motion::lerp_color(rest_fill, t.accent_soft, select_t);
-    let rest_border =
-        crate::motion::lerp_color(t.border, t.text_muted.gamma_multiply(0.55), hover_t);
-    let border_c = crate::motion::lerp_color(rest_border, t.accent, select_t);
-    let stroke = Stroke::new(crate::motion::lerp_f32(1.0, 1.5, select_t), border_c);
-    let title_c = crate::motion::lerp_color(t.text, t.accent, select_t);
-
-    let badge_bg = if selected {
-        t.accent.gamma_multiply(0.16)
-    } else {
-        t.field_bg
-    };
-    let badge_border = if selected {
-        t.accent.gamma_multiply(0.45)
-    } else {
-        t.border
-    };
-    let badge_fg = if selected { t.accent } else { t.text_muted };
-
-    let frame_resp = Frame::new()
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if selected {
-                    let (icon_r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                    paint_icon(ui.painter(), icon_r, Icon::Check, t.accent);
-                }
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(preset.label())
-                            .size(12.2)
-                            .strong()
-                            .color(title_c),
-                    )
-                    .selectable(false),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    Frame::new()
-                        .fill(badge_bg)
-                        .stroke(Stroke::new(1.0, badge_border))
-                        .corner_radius(CornerRadius::same(4))
-                        .inner_margin(Margin::symmetric(6, 2))
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(preset.badge()).size(9.8).color(badge_fg),
-                                )
-                                .selectable(false),
-                            );
-                        });
-                });
-            });
-            ui.add_space(3.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(preset.description())
-                        .size(11.0)
-                        .color(t.text_muted),
-                )
-                .selectable(false)
-                .wrap(),
-            );
-        });
-
-    let resp = frame_resp
-        .response
-        .interact(Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(preset.description());
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(hover_mem_id, resp.hovered()));
-    resp.clicked()
-}
-
 pub(crate) fn draw_pen_smoothing_card(
     app: &mut DrawCraftApp,
     ui: &mut egui::Ui,
     kind: PenKind,
     t: &Tokens,
 ) {
-    card_frame(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        section_card_header(
-            ui,
-            Icon::Stabilizer,
-            "Input stabilization",
-            "Choose a curated stroke smoothing preset for the active pen.",
-            t,
-        );
-
-        let active_preset = app.session.pen(kind).smoothing.preset();
-        let mut chosen_preset = None;
-
-        ui.add_space(2.0);
+    let active_preset = app.session.pen(kind).smoothing.preset();
+    let mut chosen_preset = None;
+    crate::settings_ui::group(ui, t, "Input stabilization", |ui| {
         for (idx, &preset) in StabilizationPreset::ALL.iter().enumerate() {
             if idx > 0 {
-                ui.add_space(6.0);
+                crate::settings_ui::divider(ui, t);
             }
-            if draw_smoothing_preset_card(ui, preset, preset == active_preset, t) {
+            if crate::settings_ui::choice(
+                ui,
+                t,
+                preset.label(),
+                preset == active_preset,
+                preset.description(),
+            ) {
                 chosen_preset = Some(preset);
             }
         }
-
-        if let Some(preset) = chosen_preset {
-            let _ = app.session.execute(
-                "pen.setSmoothing",
-                &json!({
-                    "kind": kind,
-                    "preset": preset,
-                }),
-            );
-        }
     });
+
+    if let Some(preset) = chosen_preset {
+        let _ = app.session.execute(
+            "pen.setSmoothing",
+            &json!({
+                "kind": kind,
+                "preset": preset,
+            }),
+        );
+    }
 }
 
 struct StylusButtonRowSpec<'a> {
@@ -519,12 +418,7 @@ pub(crate) fn draw_stylus_shortcuts_card(app: &mut DrawCraftApp, ui: &mut egui::
     }
 }
 
-fn draw_appearance_controls(
-    app: &mut DrawCraftApp,
-    ui: &mut egui::Ui,
-    switch_id_salt: &str,
-    t: &Tokens,
-) {
+fn draw_theme_switch(app: &mut DrawCraftApp, ui: &mut egui::Ui, switch_id_salt: &str, t: &Tokens) {
     let current = app.session.prefs.theme;
     let active_idx = drawcraft_doc::UiTheme::ALL
         .iter()
@@ -539,174 +433,108 @@ fn draw_appearance_controls(
             SwitchOption::new(Some(icon), Some(theme.label()), theme.description(), true)
         })
         .collect();
-    let (clicked, _) = segmented_switch(
-        ui,
-        switch_id_salt,
-        &options,
-        active_idx,
-        SwitchLayout::EqualWidth,
-        t,
-    );
+    let width = ui.available_width().clamp(150.0, 170.0);
+    let height = ui.available_height().min(32.0);
+    let clicked = ui
+        .allocate_ui(Vec2::new(width, height), |ui| {
+            segmented_switch(
+                ui,
+                switch_id_salt,
+                &options,
+                active_idx,
+                SwitchLayout::EqualWidth,
+                t,
+            )
+            .0
+        })
+        .inner;
     if let Some(idx) = clicked
         && let Some(&theme) = drawcraft_doc::UiTheme::ALL.get(idx)
     {
         let _ = app.session.execute("theme.set", &json!({ "theme": theme }));
     }
+}
 
-    ui.add_space(10.0);
-    let mut auto_contrast = app.session.prefs.auto_contrast_with_theme;
-    let check_resp = ui
-        .checkbox(&mut auto_contrast, "Auto-adapt canvas colors to theme")
-        .on_hover_text(
-            "Invert paper polarity and rebalance ink contrast along its hue when switching themes. Saved files and exports keep their original colors.",
-        );
-    if check_resp.changed() {
-        let _ = app.session.execute(
-            "theme.set",
-            &json!({ "auto_contrast_with_theme": auto_contrast }),
-        );
+fn step_button<'a>(sign: &'a str, t: &Tokens) -> egui::Button<'a> {
+    egui::Button::new(RichText::new(sign).size(16.0).color(t.text)).min_size(Vec2::new(32.0, 28.0))
+}
+
+/// Plus, the current app scale (tap to reset) and minus.
+fn draw_scale_stepper(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let current = UserStudioConfig::sanitize_ui_scale(app.session.prefs.ui_scale);
+    let pct = (current * 100.0).round() as i32;
+    let mut next = None;
+
+    let at_max = current >= UserStudioConfig::MAX_UI_SCALE - 0.005;
+    if ui
+        .add_enabled(!at_max, step_button("+", t))
+        .on_hover_text("Increase app scale by 10% (Ctrl+Plus)")
+        .clicked()
+    {
+        next = Some(((current + 0.1) * 10.0).round() / 10.0);
     }
-    ui.add(
-        egui::Label::new(
-            RichText::new(
-                "Shifts paper light/dark to match the theme and adjusts ink brightness along its original hue for high contrast without changing exports.",
-            )
-            .size(11.0)
-            .color(t.text_muted),
-        )
-        .wrap(),
-    );
-}
+    let value = egui::Button::new(RichText::new(format!("{pct}%")).size(12.0).color(t.text))
+        .frame(false)
+        .min_size(Vec2::new(44.0, 0.0));
+    if ui
+        .add(value)
+        .on_hover_text("Reset app scale to 100% (Ctrl+0)")
+        .clicked()
+    {
+        next = Some(UserStudioConfig::DEFAULT_UI_SCALE);
+    }
+    let at_min = current <= UserStudioConfig::MIN_UI_SCALE + 0.005;
+    if ui
+        .add_enabled(!at_min, step_button("−", t))
+        .on_hover_text("Decrease app scale by 10% (Ctrl+Minus)")
+        .clicked()
+    {
+        next = Some(((current - 0.1) * 10.0).round() / 10.0);
+    }
 
-pub(crate) fn draw_appearance_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let current = app.session.prefs.theme;
-    card_frame(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        let header_icon = match current {
-            drawcraft_doc::UiTheme::Light => Icon::Sun,
-            drawcraft_doc::UiTheme::Dark => Icon::Moon,
-        };
-        section_card_header(
-            ui,
-            header_icon,
-            "Appearance",
-            "Switch the studio workspace between a bright daylight look and a low-glare dark interface.",
-            t,
-        );
-        draw_appearance_controls(app, ui, "inspector_theme_switch", t);
-    });
-}
-
-pub(crate) fn draw_app_scale_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let current_scale = UserStudioConfig::sanitize_ui_scale(app.session.prefs.ui_scale);
-    let current_pct = (current_scale * 100.0).round() as i32;
-    let is_default = (current_scale - UserStudioConfig::DEFAULT_UI_SCALE).abs() <= 0.005;
-    let mut next_scale: Option<f32> = None;
-
-    card_frame(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        section_card_header(
-            ui,
-            Icon::ZoomIn,
-            "App Scale",
-            "Resize interface panels, text, and controls. Also works anytime with Ctrl+Plus, Ctrl+Minus, and Ctrl+0.",
-            t,
-        );
-
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Current scale").size(12.0).color(t.text));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if compact_icon_button(ui, Icon::Reset, Some("Reset"), false, !is_default, t)
-                    .on_hover_text("Reset app scale to 100% (Ctrl+0)")
-                    .clicked()
-                {
-                    next_scale = Some(UserStudioConfig::DEFAULT_UI_SCALE);
-                }
-
-                let at_max = current_scale >= UserStudioConfig::MAX_UI_SCALE - 0.005;
-                if compact_icon_button(ui, Icon::ZoomIn, None, false, !at_max, t)
-                    .on_hover_text("Increase app scale by 10% (Ctrl+Plus)")
-                    .clicked()
-                {
-                    next_scale = Some(((current_scale + 0.1) * 10.0).round() / 10.0);
-                }
-
-                Frame::new()
-                    .fill(if is_default {
-                        t.toolbar_bg
-                    } else {
-                        t.accent_soft
-                    })
-                    .stroke(Stroke::new(
-                        1.0,
-                        if is_default { t.border } else { t.accent },
-                    ))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(10, 4))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!("{current_pct}%"))
-                                .size(12.0)
-                                .strong()
-                                .monospace()
-                                .color(if is_default { t.text } else { t.accent }),
-                        );
-                    });
-
-                let at_min = current_scale <= UserStudioConfig::MIN_UI_SCALE + 0.005;
-                if compact_icon_button(ui, Icon::ZoomOut, None, false, !at_min, t)
-                    .on_hover_text("Decrease app scale by 10% (Ctrl+Minus)")
-                    .clicked()
-                {
-                    next_scale = Some(((current_scale - 0.1) * 10.0).round() / 10.0);
-                }
-            });
-        });
-
-        ui.add_space(8.0);
-        let presets: &[(f32, &str)] = &[
-            (0.80, "80%"),
-            (1.00, "100%"),
-            (1.25, "125%"),
-            (1.50, "150%"),
-            (1.75, "175%"),
-        ];
-        let active_preset = presets
-            .iter()
-            .position(|(val, _)| (current_scale - *val).abs() <= 0.005);
-        let options: Vec<SwitchOption<'_>> = presets
-            .iter()
-            .map(|(val, label)| {
-                let tip = if (*val - 1.0).abs() <= 0.005 {
-                    "Default 100% interface scale (Ctrl+0)"
-                } else {
-                    "Set interface scale"
-                };
-                SwitchOption::new(None, Some(*label), tip, true)
-            })
-            .collect();
-        let (clicked, _) = segmented_switch(
-            ui,
-            "inspector_ui_scale_presets",
-            &options,
-            active_preset,
-            SwitchLayout::EqualWidth,
-            t,
-        );
-        if let Some(idx) = clicked
-            && let Some((val, _)) = presets.get(idx)
-        {
-            next_scale = Some(*val);
-        }
-    });
-
-    if let Some(scale) = next_scale {
+    if let Some(scale) = next {
         let clean = UserStudioConfig::sanitize_ui_scale(scale);
         let _ = app
             .session
             .execute("theme.set", &json!({ "ui_scale": clean }));
     }
+}
+
+pub(crate) fn draw_appearance_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    crate::settings_ui::group(ui, t, "Appearance", |ui| {
+        crate::settings_ui::row(ui, t, "Theme", |ui| {
+            draw_theme_switch(app, ui, "inspector_theme_switch", t);
+        });
+        crate::settings_ui::divider(ui, t);
+        let mut modern = app.session.prefs.modern_folders;
+        if crate::settings_ui::toggle(
+            ui,
+            t,
+            "Modern folders",
+            &mut modern,
+            "Shaded folders with a sheet of paper inside.",
+        ) {
+            let _ = app
+                .session
+                .execute("theme.set", &json!({ "modern_folders": modern }));
+        }
+        crate::settings_ui::divider(ui, t);
+        let mut auto_contrast = app.session.prefs.auto_contrast_with_theme;
+        if crate::settings_ui::toggle(
+            ui,
+            t,
+            "Adapt paper to theme",
+            &mut auto_contrast,
+            "Paper and ink follow the theme. Saved files and exports keep their colors.",
+        ) {
+            let _ = app.session.execute(
+                "theme.set",
+                &json!({ "auto_contrast_with_theme": auto_contrast }),
+            );
+        }
+        crate::settings_ui::divider(ui, t);
+        crate::settings_ui::row(ui, t, "App Scale", |ui| draw_scale_stepper(app, ui, t));
+    });
 }
 
 fn sanitize_metric(val: f32, lo: f32, hi: f32) -> f32 {
@@ -1125,8 +953,6 @@ pub(crate) fn show_inner(app: &mut DrawCraftApp, ui: &mut egui::Ui) -> Rect {
                         ui.add_space(8.0);
                         crate::study_ui::draw_study_prefs_card(app, ui, &t);
                         ui.add_space(8.0);
-                        draw_app_scale_card(app, ui, &t);
-                        ui.add_space(8.0);
                         crate::study_ui::draw_pdf_filter_card(app, ui, &t);
                     }
                     SettingsTab::Telemetry => {
@@ -1279,7 +1105,7 @@ mod auto_contrast_ui_tests {
         let mut time_s = 1.0_f64;
         let _ = run_editor_frame(&ctx, &mut app, base_input(), &mut time_s);
         let shapes = run_editor_frame(&ctx, &mut app, base_input(), &mut time_s);
-        let check_rect = find_text_rect_in_shapes(&shapes, "Auto-adapt canvas colors to theme")
+        let check_rect = find_text_rect_in_shapes(&shapes, "Adapt paper to theme")
             .expect("Appearance checkbox label should be rendered on Appearance settings tab");
         let off_color = sample_opaque_stroke_color(&app, stroke_id);
         assert!(
@@ -1311,9 +1137,8 @@ mod auto_contrast_ui_tests {
         );
 
         // Click checkbox OFF again -> immediately invalidates cache and restores canonical ink.
-        let check_rect_on =
-            find_text_rect_in_shapes(&shapes_on, "Auto-adapt canvas colors to theme")
-                .expect("Appearance checkbox label should remain visible after toggle");
+        let check_rect_on = find_text_rect_in_shapes(&shapes_on, "Adapt paper to theme")
+            .expect("Appearance checkbox label should remain visible after toggle");
         let _ = click_at(&ctx, &mut app, check_rect_on.center(), &mut time_s);
         assert!(!app.session.prefs.auto_contrast_with_theme);
         let restored = sample_opaque_stroke_color(&app, stroke_id);
@@ -1378,9 +1203,7 @@ mod auto_contrast_ui_tests {
             .expect("Appearance tab should be rendered in 3-way switch");
         let shapes_app = click_at(&ctx, &mut app, appearance_tab.center(), &mut time_s);
         assert_eq!(app.view.settings_tab, SettingsTab::Appearance);
-        assert!(
-            find_text_rect_in_shapes(&shapes_app, "Auto-adapt canvas colors to theme").is_some()
-        );
+        assert!(find_text_rect_in_shapes(&shapes_app, "Adapt paper to theme").is_some());
 
         let telemetry_tab = find_text_rect_in_shapes(&shapes_app, "Telemetry")
             .expect("Telemetry tab should be rendered in 3-way switch");
@@ -1471,22 +1294,11 @@ mod tests {
 
         let (_, pen_texts) = render_inspector_tab(&mut app, SettingsTab::Pen);
         assert!(pen_texts.contains("Input stabilization"));
-        assert!(pen_texts.contains("Choose a curated stroke smoothing preset for the active pen."));
         for &preset in StabilizationPreset::ALL {
             assert!(
                 pen_texts.contains(preset.label()),
                 "missing preset label {}",
                 preset.label()
-            );
-            assert!(
-                pen_texts.contains(preset.badge()),
-                "missing preset badge {}",
-                preset.badge()
-            );
-            assert!(
-                pen_texts.contains(preset.description()),
-                "missing preset description {}",
-                preset.description()
             );
         }
 
@@ -1525,7 +1337,7 @@ mod tests {
         assert!(tel_texts.contains("ACTIVE"));
         assert!(tel_texts.contains("HELD"));
         assert!(tel_texts.contains("Keyboard & Canvas Shortcuts"));
-        assert!(!tel_texts.contains("Auto-adapt canvas colors to theme"));
+        assert!(!tel_texts.contains("Adapt paper to theme"));
         assert!(!tel_texts.contains("Paper Ruling"));
         assert!(!tel_texts.contains("NaN"));
         assert!(!tel_texts.contains("inf"));
@@ -1538,13 +1350,11 @@ mod tests {
         assert!(app_texts.contains("Appearance"));
         assert!(app_texts.contains("Light"));
         assert!(app_texts.contains("Dark"));
-        assert!(app_texts.contains("Auto-adapt canvas colors to theme"));
+        assert!(app_texts.contains("Adapt paper to theme"));
         assert!(app_texts.contains("App Scale"));
         assert!(app_texts.contains("100%"));
-        assert!(app_texts.contains("80%"));
-        assert!(app_texts.contains("125%"));
-        assert!(app_texts.contains("150%"));
-        assert!(app_texts.contains("175%"));
+        assert!(app_texts.contains("+"));
+        assert!(app_texts.contains("Modern folders"));
         assert!(!app_texts.contains("Live Stylus Telemetry"));
         assert!(!app_texts.contains("Keyboard & Canvas Shortcuts"));
     }
@@ -1637,7 +1447,7 @@ mod tests {
     }
 
     #[test]
-    fn app_scale_presets_and_reset_update_session_scale() {
+    fn app_scale_stepper_and_reset_update_session_scale() {
         let mut app = DrawCraftApp::default();
         app.view.inspector_open = true;
         app.view.settings_tab = SettingsTab::Appearance;
@@ -1667,7 +1477,7 @@ mod tests {
         for f in 0..4 {
             shapes = render_step(&ctx, &mut app, f as f64 * 0.03, Vec::new());
         }
-        let preset_125 = find_text_center(&shapes, "125%").expect("125% preset button");
+        let plus = find_text_center(&shapes, "+").expect("scale up button");
 
         for (pressed, t) in [(true, 0.20), (false, 0.24)] {
             let _ = render_step(
@@ -1675,9 +1485,9 @@ mod tests {
                 &mut app,
                 t,
                 vec![
-                    egui::Event::PointerMoved(preset_125),
+                    egui::Event::PointerMoved(plus),
                     egui::Event::PointerButton {
-                        pos: preset_125,
+                        pos: plus,
                         button: egui::PointerButton::Primary,
                         pressed,
                         modifiers: egui::Modifiers::NONE,
@@ -1685,9 +1495,9 @@ mod tests {
                 ],
             );
         }
-        assert!((app.session.prefs.ui_scale - 1.25).abs() < 1e-4);
+        assert!((app.session.prefs.ui_scale - 1.1).abs() < 1e-4);
         shapes = render_step(&ctx, &mut app, 0.28, Vec::new());
-        let reset_pos = find_text_center(&shapes, "Reset").expect("Reset button");
+        let reset_pos = find_text_center(&shapes, "110%").expect("current scale resets");
 
         for (pressed, t) in [(true, 0.35), (false, 0.39)] {
             let _ = render_step(
