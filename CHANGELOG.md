@@ -11,6 +11,8 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
   page controls on a second one, instead of breaking in the middle of a group.
 - The editor's overflow menu uses the height of the window instead of being cut off.
 - Web: the strips beside the canvas (safe areas) follow the app theme, not the system theme.
+- Web: after an update the app no longer mixes the old script with the new WebAssembly file, which
+  stopped it from starting.
 - Web: when the app cannot start (no usable graphics, for example), an error with a Reload
   button replaces the loading spinner that never ended.
 - Web pen input keeps every position the browser collects between two frames. Before, only one per

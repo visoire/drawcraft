@@ -29,7 +29,8 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_VERSION)
-      .then((cache) => cache.addAll(PRECACHE))
+      // `reload` skips the browser's HTTP cache, which may still hold files of an older build.
+      .then((cache) => cache.addAll(PRECACHE.map((path) => new Request(path, { cache: 'reload' }))))
       .then(() => self.skipWaiting())
   );
 });
@@ -61,9 +62,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Everything else (index.html, drawcraft_app.js, drawcraft_app_bg.wasm): network first.
+  // Everything else (index.html, drawcraft_app.js, drawcraft_app_bg.wasm): network first, and ask
+  // the server even when the HTTP cache looks fresh. A stale script with a new .wasm file does
+  // not start at all.
   event.respondWith(
-    fetch(request)
+    fetch(request, { cache: 'no-cache' })
       .then((res) => store(request, res))
       .catch(() =>
         caches.match(request).then((hit) => hit || (request.mode === 'navigate' ? caches.match('index.html') : Response.error()))
