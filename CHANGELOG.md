@@ -6,6 +6,10 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ### Fixed
 
+- Touch screens: menu rows, tool buttons and the page sidebar buttons are at least 44 px.
+- iPad portrait and split view: the editor toolbar puts the tools on one row and the ink style and
+  page controls on a second one, instead of breaking in the middle of a group.
+- The editor's overflow menu uses the height of the window instead of being cut off.
 - Web: when the app cannot start (no usable graphics, for example), an error with a Reload
   button replaces the loading spinner that never ended.
 - Web pen input keeps every position the browser collects between two frames. Before, only one per

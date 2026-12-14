@@ -3442,7 +3442,7 @@ fn push_pen_quick_bar(
 fn draw_center_zone(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     ui.spacing_mut().item_spacing.x = ZONE_ITEM_SPACING;
     draw_tool_section(app, ui, t);
-    draw_quick_style(app, ui, t);
+    draw_quick_style(app, ui, t, true);
 }
 
 /// Three stroke sizes (thin, medium, thick) offered as dots for each pen kind.
@@ -3470,7 +3470,7 @@ pub(crate) fn nearest_quick_size(kind: PenKind, size: f32) -> usize {
 }
 
 /// Direct access to three colors and three stroke sizes of the active pen.
-fn draw_quick_style(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+fn draw_quick_style(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens, leading_divider: bool) {
     let ToolKind::Pen(kind) = app.session.active_tool else {
         return;
     };
@@ -3481,7 +3481,9 @@ fn draw_quick_style(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     {
         return;
     }
-    hairline_divider(ui, t);
+    if leading_divider {
+        hairline_divider(ui, t);
+    }
     let ctx = ui.ctx().clone();
     let cell = Vec2::new(
         crate::icons::min_target(&ctx, 22.0),
@@ -4668,19 +4670,23 @@ pub(crate) fn show_inner(app: &mut DrawCraftApp, ui: &mut egui::Ui) -> egui::Rec
                         });
                     });
             } else {
-                // Too narrow for one row (iPad portrait, split view): wrap onto a second row so no
-                // tool is ever cut off. The width estimate above follows the real touch button size.
-                crate::theme::studio_wrapped_row(
-                    ui,
-                    Vec2::new(ZONE_ITEM_SPACING, 6.0),
-                    row_h,
-                    |ui| {
+                // Too narrow for one row (iPad portrait, split view): tools on the first row,
+                // ink style and page controls on the second, so no group is split. Each row
+                // still wraps by itself, so nothing is ever cut off.
+                let spacing = Vec2::new(ZONE_ITEM_SPACING, 6.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = spacing.y;
+                    crate::theme::studio_wrapped_row(ui, spacing, row_h, |ui| {
                         ui.set_min_height(row_h);
-                        draw_center_zone(app, ui, &t);
+                        draw_tool_section(app, ui, &t);
+                    });
+                    crate::theme::studio_wrapped_row(ui, spacing, row_h, |ui| {
+                        ui.set_min_height(row_h);
+                        draw_quick_style(app, ui, &t, false);
                         hairline_divider(ui, &t);
                         draw_right_zone(app, ui, &t);
-                    },
-                );
+                    });
+                });
             }
         })
         .response;

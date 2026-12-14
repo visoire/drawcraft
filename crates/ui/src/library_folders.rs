@@ -630,7 +630,8 @@ fn menu_item_tinted(
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), sense);
+    let height = crate::icons::min_target(ui.ctx(), 28.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), sense);
     if ui.is_rect_visible(rect) {
         let hovered = enabled && resp.hovered();
         let fg = if !enabled {

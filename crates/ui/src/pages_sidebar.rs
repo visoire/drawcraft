@@ -1635,7 +1635,7 @@ fn draw_batch_selection_footer(
             draw_card_hairline(ui, t);
             ui.add_space(5.0);
 
-            let btn_h = 26.0;
+            let btn_h = crate::icons::min_target(ui.ctx(), 26.0);
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.columns(2, |cols| {
                 if sidebar_action_button(
@@ -2981,7 +2981,7 @@ fn draw_footer_expandable_options(
     draw_card_hairline(ui, t);
     ui.add_space(5.0);
 
-    let btn_h = 26.0;
+    let btn_h = crate::icons::min_target(ui.ctx(), 26.0);
     ui.spacing_mut().item_spacing.x = 6.0;
     ui.columns(2, |cols| {
         if sidebar_action_button(
@@ -3099,8 +3099,8 @@ fn draw_footer_primary_bar(
     page_num: usize,
     t: &Tokens,
 ) -> egui::Rect {
-    let btn_h = 26.0;
-    let toggle_w = 28.0;
+    let btn_h = crate::icons::min_target(ui.ctx(), 26.0);
+    let toggle_w = crate::icons::min_target(ui.ctx(), 28.0);
     let gap = 6.0;
     let total_w = ui.available_width().max(toggle_w + gap + 48.0);
     let add_w = (total_w - toggle_w - gap).max(48.0);
