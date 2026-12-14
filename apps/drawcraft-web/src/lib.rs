@@ -123,6 +123,7 @@ mod web {
                         coalesced_moves: Some(Box::new(move || {
                             stylus_moves.drain_coalesced_moves()
                         })),
+                        chrome_color: Some(Box::new(set_chrome_color)),
                         pen_end: Some(Box::new(move || stylus_end.pen_end())),
                         barrel_down: Some(Box::new(move || stylus_barrel.barrel_down())),
                         secondary_barrel_down: Some(Box::new(move || {
@@ -245,6 +246,28 @@ mod web {
         }
         if let Some(loader) = document.get_element_by_id("loading") {
             loader.remove();
+        }
+    }
+
+    /// Paints the page around the canvas (the safe-area strips) and the browser chrome in the
+    /// colour of the app theme, which can differ from the system theme.
+    fn set_chrome_color(red: u8, green: u8, blue: u8) {
+        let Some(document) = web_sys::window().and_then(|win| win.document()) else {
+            return;
+        };
+        let color = format!("#{red:02X}{green:02X}{blue:02X}");
+        let style = format!("background-color: {color}");
+        if let Some(root) = document.document_element() {
+            let _ = root.set_attribute("style", &style);
+        }
+        if let Ok(Some(body)) = document.query_selector("body") {
+            let _ = body.set_attribute("style", &style);
+        }
+        for scheme in ["light", "dark"] {
+            let selector = format!("meta[name=theme-color][media*={scheme}]");
+            if let Ok(Some(meta)) = document.query_selector(&selector) {
+                let _ = meta.set_attribute("content", &color);
+            }
         }
     }
 

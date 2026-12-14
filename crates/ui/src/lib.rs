@@ -788,6 +788,8 @@ pub enum ClipboardImagePayload {
 
 pub type TabletPollFn = Box<dyn FnMut() -> Vec<stylus::PenSample>>;
 pub type CoalescedMovesFn = Box<dyn FnMut() -> Vec<CoalescedMove>>;
+/// Red, green and blue of the colour the host should paint around the app.
+pub type ChromeColorFn = Box<dyn FnMut(u8, u8, u8)>;
 pub type PenPointerIdFn = Box<dyn Fn() -> Option<u64>>;
 pub type PenEndFn = Box<dyn Fn() -> Option<bool>>;
 pub type BarrelDownFn = Box<dyn Fn() -> bool>;
@@ -882,6 +884,8 @@ pub struct PlatformHooks {
     pub tablet_poll: Option<TabletPollFn>,
     /// Pen positions the host bundled between two move events; see [`CoalescedMove`].
     pub coalesced_moves: Option<CoalescedMovesFn>,
+    /// Told the theme's toolbar colour when it changes, for the area outside the canvas.
+    pub chrome_color: Option<ChromeColorFn>,
     pub pen_pointer_id: Option<PenPointerIdFn>,
     pub pen_end: Option<PenEndFn>,
     pub barrel_down: Option<BarrelDownFn>,
@@ -2723,6 +2727,14 @@ impl eframe::App for DrawCraftApp {
         let os_pen_id = self.hooks.pen_pointer_id.as_ref().and_then(|f| f());
         self.stylus
             .sanitize_raw_input(raw_input, os_pen_id, self.hooks.pen_pointer_id.is_some());
+        if let Some(set_color) = self.hooks.chrome_color.as_mut() {
+            let color = theme::Tokens::for_theme(self.session.prefs.theme).toolbar_bg;
+            let id = egui::Id::unique("drawcraft_host_chrome_color");
+            if ctx.data(|d| d.get_temp::<egui::Color32>(id)) != Some(color) {
+                ctx.data_mut(|d| d.insert_temp(id, color));
+                set_color(color.r(), color.g(), color.b());
+            }
+        }
         // After sanitizing, which pairs pointer and touch events by their order.
         if let Some(poll) = self.hooks.coalesced_moves.as_mut() {
             coalesce::expand_coalesced_moves(&mut raw_input.events, &poll(), ctx.zoom_factor());
