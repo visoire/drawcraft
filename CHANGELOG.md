@@ -11,6 +11,7 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ### Fixed
 
+- The text formatting bar covers all of its buttons; on touch screens they ran far past its edge.
 - Touch screens: menu rows, tool buttons and the page sidebar buttons are at least 44 px.
 - iPad portrait and split view: the editor toolbar puts the tools on one row and the ink style and
   page controls on a second one, instead of breaking in the middle of a group.

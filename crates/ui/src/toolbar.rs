@@ -1069,6 +1069,8 @@ struct DockEntry<'a> {
 struct DockFlow<'a> {
     entries: Vec<DockEntry<'a>>,
     max_content_w: f32,
+    /// No control is drawn narrower than this (44 px on touch screens).
+    min_entry_w: f32,
     pending_divider: bool,
     pending_group: bool,
 }
@@ -1078,6 +1080,7 @@ impl<'a> DockFlow<'a> {
         Self {
             entries: Vec::new(),
             max_content_w: max_content_w.max(120.0),
+            min_entry_w: 0.0,
             pending_divider: false,
             pending_group: false,
         }
@@ -1129,7 +1132,7 @@ impl<'a> DockFlow<'a> {
         self.pending_group = false;
         self.entries.push(DockEntry {
             width: if width.is_finite() {
-                width.max(0.0)
+                width.max(self.min_entry_w)
             } else {
                 0.0
             },
@@ -2532,10 +2535,11 @@ fn push_selected_text_controls(
     });
 
     let initial_line_spacing = item.line_spacing;
-    flow.push(82.0, move |app, ui, _t| {
+    let line_w = number_field_width(ui, "Line 0.00×", 82.0);
+    flow.push(line_w, move |app, ui, _t| {
         let mut line_spacing = initial_line_spacing;
         let line_resp = ui.add_sized(
-            Vec2::new(82.0, TOOLBAR_ROW_HEIGHT),
+            Vec2::new(line_w, TOOLBAR_ROW_HEIGHT),
             egui::DragValue::new(&mut line_spacing)
                 .range(0.8..=3.0)
                 .speed(0.05)
@@ -2553,10 +2557,11 @@ fn push_selected_text_controls(
     });
 
     let initial_letter_spacing = item.letter_spacing;
-    flow.push(92.0, move |app, ui, _t| {
+    let letter_w = number_field_width(ui, "Letter -00.0 px", 92.0);
+    flow.push(letter_w, move |app, ui, _t| {
         let mut letter_spacing = initial_letter_spacing;
         let letter_resp = ui.add_sized(
-            Vec2::new(92.0, TOOLBAR_ROW_HEIGHT),
+            Vec2::new(letter_w, TOOLBAR_ROW_HEIGHT),
             egui::DragValue::new(&mut letter_spacing)
                 .range(-4.0..=32.0)
                 .speed(0.2)
@@ -3799,6 +3804,15 @@ pub(crate) fn apply_draft_text_color(app: &mut DrawCraftApp, color: Color) {
     );
 }
 
+/// Width a number field needs for `widest`, its longest text, so the bar reserves all of it.
+fn number_field_width(ui: &egui::Ui, widest: &str, min_w: f32) -> f32 {
+    let font = ui.style().drag_value_text_style.resolve(ui.style());
+    let text = ui
+        .painter()
+        .layout_no_wrap(widest.to_string(), font, Color32::WHITE);
+    min_w.max((text.size().x + ui.spacing().button_padding.x * 2.0).ceil())
+}
+
 fn push_text_insert_controls(
     app: &DrawCraftApp,
     ui: &egui::Ui,
@@ -3876,10 +3890,11 @@ fn push_text_insert_controls(
         },
     );
 
-    flow.push(82.0, |app, ui, _t| {
+    let line_w = number_field_width(ui, "Line 0.00×", 82.0);
+    flow.push(line_w, move |app, ui, _t| {
         let line_resp = ui
             .add_sized(
-                Vec2::new(82.0, TOOLBAR_ROW_HEIGHT),
+                Vec2::new(line_w, TOOLBAR_ROW_HEIGHT),
                 egui::DragValue::new(&mut app.view.text_line_spacing_draft)
                     .range(0.8..=3.0)
                     .speed(0.05)
@@ -3893,10 +3908,11 @@ fn push_text_insert_controls(
         }
     });
 
-    flow.push(92.0, |app, ui, _t| {
+    let letter_w = number_field_width(ui, "Letter -00.0 px", 92.0);
+    flow.push(letter_w, move |app, ui, _t| {
         let letter_resp = ui
             .add_sized(
-                Vec2::new(92.0, TOOLBAR_ROW_HEIGHT),
+                Vec2::new(letter_w, TOOLBAR_ROW_HEIGHT),
                 egui::DragValue::new(&mut app.view.text_letter_spacing_draft)
                     .range(-4.0..=32.0)
                     .speed(0.2)
@@ -4254,6 +4270,7 @@ fn show_top_context_tray_in_rect(
     let max_content_w = (max_frame_w - CONTEXT_TRAY_INNER_MARGIN_X * 2.0).max(120.0);
 
     let mut flow = DockFlow::new(max_content_w);
+    flow.min_entry_w = crate::icons::min_target(ui.ctx(), 0.0);
     push_context_controls(app, ui, &mut flow, &t, &display_mode);
     if flow.entries.is_empty() {
         return None;
@@ -4346,6 +4363,8 @@ fn show_top_context_tray_in_rect(
                                     }
                                     (entry.draw)(app, &mut row_ui, &t);
                                 }
+                                // The card always covers what was really drawn.
+                                ui.expand_to_include_rect(row_ui.min_rect());
                             }
                         });
                     });
@@ -6913,6 +6932,16 @@ mod tests {
         assert_eq!(app.session.active_pen().color, initial_hl_wildcard);
         assert_eq!(app.session.prefs.wildcard_ink, initial_ink_wildcard);
         assert_ne!(initial_ink_wildcard, initial_hl_wildcard);
+    }
+
+    #[test]
+    fn controls_in_the_text_bar_are_at_least_a_touch_target_wide() {
+        let mut flow = DockFlow::new(600.0);
+        flow.min_entry_w = 44.0;
+        flow.push(28.0, |_, _, _| {});
+        flow.push(92.0, |_, _, _| {});
+        let widths: Vec<f32> = flow.entries.iter().map(|entry| entry.width).collect();
+        assert_eq!(widths, [44.0, 92.0]);
     }
 
     fn find_slider_track_inside(
