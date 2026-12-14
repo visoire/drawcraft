@@ -1597,7 +1597,7 @@ fn draw_notebook_list_row(
                 &mut interaction,
             );
         });
-        if icon_button(ui, Icon::Star, None, doc.favorite, true, t)
+        if favorite_button(ui, doc.favorite, t)
             .on_hover_text(if doc.favorite {
                 "Remove from Favorites"
             } else {
@@ -1832,14 +1832,7 @@ fn draw_trash_card(
     let inner_w = (card_w - f32::from(CARD_MARGIN) * 2.0).max(120.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, CARD_HEIGHT), Sense::hover());
     if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        if hover_t > 0.02 {
-            painter.rect_filled(
-                rect,
-                CornerRadius::same(crate::theme::CARD_RADIUS),
-                t.ghost_hover.gamma_multiply(hover_t),
-            );
-        }
+        crate::theme::paint_hover_card(ui.painter(), rect, hover_t, t);
     }
 
     let (top_rect, actions_rect) = split_card_body_and_footer(rect);
@@ -1943,6 +1936,55 @@ fn trash_expiration_label(deleted_at_ms: i64) -> String {
     }
 }
 
+/// Fill and outline of the star of a favorite.
+const STAR_FILL: Color32 = Color32::from_rgb(0xFF, 0xC4, 0x1F);
+const STAR_EDGE: Color32 = Color32::from_rgb(0xE3, 0xA0, 0x08);
+
+/// The favorite toggle: a hollow star, or a solid yellow one for favorites.
+fn favorite_button(ui: &mut egui::Ui, favorite: bool, t: &Tokens) -> egui::Response {
+    let edge = crate::icons::min_target(ui.ctx(), 28.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(edge), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hover_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered());
+        let p = ui.painter();
+        if hover_t > 0.02 {
+            p.rect_filled(
+                rect,
+                CornerRadius::same(crate::theme::CONTROL_RADIUS),
+                t.ghost_hover.gamma_multiply(hover_t),
+            );
+        }
+        // A five-pointed star as ten points, alternating between the outer and inner radius.
+        let center = rect.center() + Vec2::new(0.0, 0.5);
+        let points: Vec<egui::Pos2> = (0..10_u8)
+            .map(|i| {
+                let angle = f32::from(i) * std::f32::consts::PI / 5.0 - std::f32::consts::FRAC_PI_2;
+                let radius = if i % 2 == 0 { 8.2 } else { 3.8 };
+                center + Vec2::angled(angle) * radius
+            })
+            .collect();
+        let edge_color = if favorite {
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(center, STAR_FILL);
+            for point in &points {
+                mesh.colored_vertex(*point, STAR_FILL);
+            }
+            for i in 0..10 {
+                mesh.add_triangle(0, 1 + i, 1 + (i + 1) % 10);
+            }
+            p.add(egui::Shape::mesh(mesh));
+            STAR_EDGE
+        } else {
+            crate::motion::lerp_color(t.text_muted, t.text, hover_t)
+        };
+        p.add(egui::Shape::closed_line(
+            points,
+            Stroke::new(1.3, edge_color),
+        ));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 fn draw_notebook_card(
     app: &mut DrawCraftApp,
     ui: &mut egui::Ui,
@@ -1966,14 +2008,8 @@ fn draw_notebook_card(
     let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, CARD_HEIGHT), Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        // Borderless at rest: the cover sits straight on the desk; hover adds a soft ghost tint.
-        if hover_t > 0.02 {
-            p.rect_filled(
-                rect,
-                CornerRadius::same(crate::theme::CARD_RADIUS),
-                t.ghost_hover.gamma_multiply(hover_t),
-            );
-        }
+        // Borderless at rest: the cover sits straight on the desk; hover raises a card behind it.
+        crate::theme::paint_hover_card(p, rect, hover_t, t);
     }
 
     let (top_rect, actions_rect) = split_card_body_and_footer(rect);
@@ -1989,7 +2025,7 @@ fn draw_notebook_card(
         let (well_rect, _) = body_ui.allocate_exact_size(Vec2::new(inner_w, 140.0), Sense::hover());
         paint_notebook_card_showcase(
             &body_ui,
-            well_rect,
+            well_rect.translate(Vec2::new(0.0, -3.0 * hover_t)),
             &doc,
             hover_t,
             app.session.prefs.theme,
@@ -2065,7 +2101,7 @@ fn draw_notebook_card(
                     &mut interaction,
                 );
             });
-            if icon_button(ui, Icon::Star, None, doc.favorite, true, t)
+            if favorite_button(ui, doc.favorite, t)
                 .on_hover_text(if doc.favorite {
                     "Remove from Favorites"
                 } else {

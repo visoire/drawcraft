@@ -364,6 +364,29 @@ pub(crate) fn studio_wrapped_row<R>(
 }
 
 /// Applies the Light studio palette cleanly (used by theme-neutral unit tests).
+/// The card that rises behind a notebook or folder while the pointer is over it.
+pub(crate) fn paint_hover_card(p: &egui::Painter, rect: egui::Rect, hover_t: f32, t: &Tokens) {
+    if hover_t <= 0.02 {
+        return;
+    }
+    let radius = egui::CornerRadius::same(14);
+    let strength = if t.is_dark { 96.0 } else { 30.0 };
+    let shadow = egui::Shadow {
+        offset: [0, (6.0 * hover_t).round() as i8],
+        blur: (20.0 * hover_t).round() as u8,
+        spread: 0,
+        color: egui::Color32::from_black_alpha((strength * hover_t).round() as u8),
+    };
+    p.add(shadow.as_shape(rect, radius));
+    p.rect_filled(rect, radius, t.panel_bg.gamma_multiply(hover_t));
+    p.rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.0, t.accent.gamma_multiply(0.4 * hover_t)),
+        egui::StrokeKind::Inside,
+    );
+}
+
 #[cfg(test)]
 pub fn apply_light_visuals(ctx: &egui::Context) {
     apply_visuals(ctx, UiTheme::Light);

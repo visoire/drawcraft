@@ -1798,7 +1798,8 @@ fn draw_folder_tile(
                 StrokeKind::Inside,
             );
         }
-        let lift = -2.0 * hover_t;
+        crate::theme::paint_hover_card(p, rect, hover_t, t);
+        let lift = -3.0 * hover_t;
         paint_studio_folder_icon(
             p,
             folder_rect.translate(Vec2::new(0.0, lift)),
