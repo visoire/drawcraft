@@ -266,6 +266,8 @@ pub struct ViewState {
     /// The open corner review of a scan.
     pub(crate) scan_review: Option<scan_review::ScanReview>,
     pub library_show_trash: bool,
+    /// Trash entry (notebook id, deletion time) whose permanent deletion awaits a second tap.
+    pub(crate) trash_delete_armed: Option<(String, i64)>,
     pub last_autosave_s: f64,
     /// Pacing of autosave retries after failed writes (1 s doubling to 32 s).
     pub autosave_backoff: drawcraft_storage::RetryBackoff,
@@ -489,6 +491,7 @@ impl Default for ViewState {
             scan_review: None,
             audio: audio_ui::AudioView::default(),
             library_show_trash: false,
+            trash_delete_armed: None,
             last_autosave_s: 0.0,
             autosave_backoff: drawcraft_storage::RetryBackoff::default(),
             autosave_retry_at_s: 0.0,

@@ -1872,6 +1872,9 @@ fn draw_trash_card(
     }
 
     let mut restore_clicked = false;
+    let delete_clicked;
+    let key = (doc.id.clone(), entry.deleted_at_ms);
+    let armed = app.view.trash_delete_armed.as_ref() == Some(&key);
     {
         let mut footer_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -1883,6 +1886,29 @@ fn draw_trash_card(
             .clicked()
         {
             restore_clicked = true;
+        }
+        let label = if armed { "Delete forever?" } else { "Delete" };
+        delete_clicked = crate::color_picker::draw_danger_button(
+            &mut footer_ui,
+            Some(Icon::Trash),
+            label,
+            armed,
+            true,
+            t,
+        )
+        .on_hover_text("Delete this notebook for good. This cannot be undone.")
+        .clicked();
+    }
+
+    if delete_clicked {
+        // The first tap only arms the button; the second one deletes.
+        if armed {
+            app.view.trash_delete_armed = None;
+            let _ = app
+                .session
+                .execute("notebook.trash.delete", &json!({ "index": idx }));
+        } else {
+            app.view.trash_delete_armed = Some(key);
         }
     }
 

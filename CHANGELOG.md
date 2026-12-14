@@ -4,6 +4,10 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+
+- Trash: each notebook can be deleted for good (tap Delete, then confirm).
+
 ### Changed
 
 - The pen cursor over the page is a plain gray dot instead of a ring with crosshair ticks.

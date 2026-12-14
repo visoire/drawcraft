@@ -204,6 +204,11 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Move a notebook out of Trash and back into the active library",
     },
     CommandSpec {
+        id: "notebook.trash.delete",
+        label: "Delete Permanently",
+        description: "Remove one notebook from Trash for good; this cannot be undone",
+    },
+    CommandSpec {
         id: "notebook.trash.cleanupExpired",
         label: "Clean Expired Trash",
         description: "Permanently remove notebooks whose 30-day recovery period has ended",
@@ -1421,6 +1426,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "notebook.merge" => cmd_notebook_merge(session, id, params),
         "notebook.delete" => cmd_notebook_delete(session, id, params),
         "notebook.restore" => cmd_notebook_restore(session, id, params),
+        "notebook.trash.delete" => cmd_notebook_trash_delete(session, id, params),
         "notebook.trash.cleanupExpired" => cmd_notebook_trash_cleanup(session),
         "notebook.save" => cmd_notebook_save(session, id, params),
         "notebook.load" => cmd_notebook_load(session, id, params),
@@ -4787,6 +4793,19 @@ fn cmd_notebook_restore(
         "trashCount": session.trashed_notebooks.len(),
         "title": session.doc.title
     }))
+}
+
+fn cmd_notebook_trash_delete(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SelectIndexParams = parse_params(id, params)?;
+    session
+        .delete_trashed_notebook(p.index)
+        .map_err(|reason| invalid(id, reason))?;
+    session.bump_revision();
+    Ok(json!({ "trashCount": session.trashed_notebooks.len() }))
 }
 
 fn cmd_notebook_trash_cleanup(session: &mut Session) -> Result<Value, EngineError> {

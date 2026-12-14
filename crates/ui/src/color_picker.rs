@@ -1410,7 +1410,7 @@ fn paint_add_swatch_cell(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
     resp
 }
 
-fn draw_danger_button(
+pub(crate) fn draw_danger_button(
     ui: &mut egui::Ui,
     icon: Option<Icon>,
     label: &str,

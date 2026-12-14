@@ -393,7 +393,7 @@ impl LibraryScope {
             Self::Marketplace => "Templates, covers, and study packs are coming soon.",
             Self::Unfiled => "Notebooks that are not in a folder yet.",
             Self::Trash => {
-                "Deleted notebooks stay in Trash for 30 days and are removed automatically when they expire. Restore a notebook any time before then."
+                "Deleted notebooks stay here for 30 days, then they are removed. You can restore them or delete them for good."
             }
             Self::Folder(_) => "Open a subfolder or notebook below.",
             Self::Tag(_) => "Notebooks labeled with this tag, from every folder.",
