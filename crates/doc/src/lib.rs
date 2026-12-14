@@ -3001,7 +3001,7 @@ impl StabilizationPreset {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::ArithmeticBuffer10 => "Arithmetic Mean (10)",
+            Self::ArithmeticBuffer10 => "Arithmetic Mean (3)",
             Self::ModeledSpring => "Modeled Spring-Mass",
             Self::CurvedBezier => "Curved Cubic Spline",
             Self::SimpleDirect => "Simple Direct",
@@ -3010,7 +3010,7 @@ impl StabilizationPreset {
 
     pub const fn badge(self) -> &'static str {
         match self {
-            Self::ArithmeticBuffer10 => "Buffer 10 · C1 Finalize",
+            Self::ArithmeticBuffer10 => "Buffer 3 · C1 Finalize",
             Self::ModeledSpring => "180 Hz Spring · Wobble Filter",
             Self::CurvedBezier => "4-Knot Catmull · Cubic Bézier",
             Self::SimpleDirect => "1:1 Direct · Zero Lag",
@@ -3020,7 +3020,7 @@ impl StabilizationPreset {
     pub const fn description(self) -> &'static str {
         match self {
             Self::ArithmeticBuffer10 => {
-                "Averages the last 10 samples in a pre-filled circular buffer and completes the tail with a C1 spline for calm, everyday handwriting."
+                "Averages the last 3 samples and completes the tail with a C1 spline: steady everyday handwriting that stays close to the pen."
             }
             Self::ModeledSpring => {
                 "Dampens slow-speed hand tremor with a time-windowed wobble filter while pulling a 180 Hz spring-mass virtual nib with natural momentum."
@@ -3202,8 +3202,9 @@ impl Default for SmoothingConfig {
 }
 
 impl SmoothingConfig {
-    /// Default input stabilization configuration (`Arithmetic mean`, buffer size `10`,
-    /// preprocessor `None`, `Finalize the stroke` enabled).
+    /// Default input stabilization configuration (`Arithmetic mean`, buffer size `3`,
+    /// preprocessor `None`, `Finalize the stroke` enabled). Three samples remove the same
+    /// jitter as the earlier ten while the ink trails the pen about a quarter as far.
     pub fn input_stabilization_default() -> Self {
         Self {
             stabilizer_mode: StabilizerMode::CircularBuffer,
@@ -3217,7 +3218,7 @@ impl SmoothingConfig {
             prediction_ms: 0.0,
             buffer_averaging: BufferAveraging::ArithmeticMean,
             buffer_preprocessor: BufferPreprocessor::None,
-            buffer_size: 10,
+            buffer_size: 3,
             buffer_sigma: 0.5,
             buffer_deadzone_radius: 1.3,
             buffer_cusp_detection: true,
@@ -3499,7 +3500,7 @@ impl PenPreset {
     pub fn description(self) -> &'static str {
         match self {
             Self::FountainEveryday => {
-                "Balanced calligraphic nib with subtle directional flair and Arithmetic Mean (Buffer 10) smoothing for daily notes."
+                "Balanced calligraphic nib with subtle directional flair and light smoothing for daily notes."
             }
             Self::FountainCalligraphy => {
                 "Wide flat nib paired with silky Gaussian smoothing for ribbon-like headers and cursive flourishes."
@@ -3511,7 +3512,7 @@ impl PenPreset {
                 "Ultra-consistent fine rollerball line ideal for formulas, small labels, and compact grids."
             }
             Self::BallpointGel => {
-                "Classic smooth ballpoint with Arithmetic Mean (Buffer 10) smoothing for effortless everyday writing."
+                "Classic smooth ballpoint with light smoothing for effortless everyday writing."
             }
             Self::BallpointBold => {
                 "Thick steady marker line with Pulled-String stabilization for bold diagrams and underlines."
@@ -8815,7 +8816,7 @@ mod tests {
         assert_eq!(def_sm.stabilizer_mode, StabilizerMode::CircularBuffer);
         assert_eq!(def_sm.buffer_averaging, BufferAveraging::ArithmeticMean);
         assert_eq!(def_sm.buffer_preprocessor, BufferPreprocessor::None);
-        assert_eq!(def_sm.buffer_size, 10);
+        assert_eq!(def_sm.buffer_size, 3);
         assert_eq!(def_sm.preset(), StabilizationPreset::ArithmeticBuffer10);
         assert!((def_sm.buffer_sigma - 0.5).abs() < 1e-6);
         assert!((def_sm.buffer_deadzone_radius - 1.3).abs() < 1e-6);

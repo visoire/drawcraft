@@ -1159,7 +1159,7 @@ mod auto_contrast_ui_tests {
         app.view.settings_tab = SettingsTab::Pen;
 
         let kind = app.session.active_pen_kind();
-        assert_eq!(app.session.pen(kind).smoothing.buffer_size, 10);
+        assert_eq!(app.session.pen(kind).smoothing.buffer_size, 3);
         assert_eq!(
             app.session.pen(kind).smoothing.preset(),
             StabilizationPreset::ArithmeticBuffer10
@@ -1289,7 +1289,7 @@ mod tests {
                 app.session.pen(*kind).smoothing,
                 drawcraft_doc::SmoothingConfig::default()
             );
-            assert_eq!(app.session.pen(*kind).smoothing.buffer_size, 10);
+            assert_eq!(app.session.pen(*kind).smoothing.buffer_size, 3);
         }
 
         let (_, pen_texts) = render_inspector_tab(&mut app, SettingsTab::Pen);
