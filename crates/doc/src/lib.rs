@@ -3036,7 +3036,7 @@ impl StabilizationPreset {
 
     pub fn to_smoothing_config(self) -> SmoothingConfig {
         match self {
-            Self::ArithmeticBuffer10 => SmoothingConfig::input_stabilization_default(),
+            Self::ArithmeticBuffer10 => SmoothingConfig::handwriting(),
             Self::ModeledSpring => SmoothingConfig {
                 stabilizer_mode: StabilizerMode::ModeledSpring,
                 stabilizer_strength: 0.55,
@@ -3202,9 +3202,9 @@ impl Default for SmoothingConfig {
 }
 
 impl SmoothingConfig {
-    /// Default input stabilization configuration (`Arithmetic mean`, buffer size `3`,
-    /// preprocessor `None`, `Finalize the stroke` enabled). Three samples remove the same
-    /// jitter as the earlier ten while the ink trails the pen about a quarter as far.
+    /// The stored default (`Arithmetic mean`, buffer size `10`, preprocessor `None`,
+    /// `Finalize the stroke` enabled). Files and content hashes leave it out, so it must not
+    /// change; what a pen writes with is [`SmoothingConfig::handwriting`].
     pub fn input_stabilization_default() -> Self {
         Self {
             stabilizer_mode: StabilizerMode::CircularBuffer,
@@ -3218,13 +3218,22 @@ impl SmoothingConfig {
             prediction_ms: 0.0,
             buffer_averaging: BufferAveraging::ArithmeticMean,
             buffer_preprocessor: BufferPreprocessor::None,
-            buffer_size: 3,
+            buffer_size: 10,
             buffer_sigma: 0.5,
             buffer_deadzone_radius: 1.3,
             buffer_cusp_detection: true,
             buffer_drag: 0.4,
             buffer_mass: 5.0,
             buffer_finalize_stroke: true,
+        }
+    }
+
+    /// What pens write with: the arithmetic mean of three samples. It removes the same jitter
+    /// as ten while the ink trails the pen about a quarter as far.
+    pub fn handwriting() -> Self {
+        Self {
+            buffer_size: 3,
+            ..Self::input_stabilization_default()
         }
     }
 
@@ -3539,7 +3548,7 @@ impl PenPreset {
     }
 
     pub fn settings(self) -> PenSettings {
-        match self {
+        let pen = match self {
             Self::FountainEveryday => PenSettings::fountain_pen(),
             Self::FountainCalligraphy => PenSettings {
                 size: 8.0,
@@ -3599,7 +3608,8 @@ impl PenPreset {
                 tilt_sensitivity: 1.0,
                 ..PenSettings::pencil()
             },
-        }
+        };
+        pen.for_writing()
     }
 
     pub fn apply_preserving_color(self, current_color: Color) -> PenSettings {
@@ -3818,6 +3828,16 @@ impl Default for PenSettings {
 }
 
 impl PenSettings {
+    /// The same pen as a person gets it: the stored default smoothing becomes
+    /// [`SmoothingConfig::handwriting`]. A preset's own smoothing stays.
+    #[must_use]
+    pub fn for_writing(mut self) -> Self {
+        if self.smoothing == SmoothingConfig::default() {
+            self.smoothing = SmoothingConfig::handwriting();
+        }
+        self
+    }
+
     pub fn for_kind(kind: PenKind) -> Self {
         match kind {
             PenKind::FountainPen => Self::fountain_pen(),
@@ -8849,7 +8869,7 @@ mod tests {
         assert_eq!(def_sm.stabilizer_mode, StabilizerMode::CircularBuffer);
         assert_eq!(def_sm.buffer_averaging, BufferAveraging::ArithmeticMean);
         assert_eq!(def_sm.buffer_preprocessor, BufferPreprocessor::None);
-        assert_eq!(def_sm.buffer_size, 3);
+        assert_eq!(def_sm.buffer_size, 10);
         assert_eq!(def_sm.preset(), StabilizationPreset::ArithmeticBuffer10);
         assert!((def_sm.buffer_sigma - 0.5).abs() < 1e-6);
         assert!((def_sm.buffer_deadzone_radius - 1.3).abs() < 1e-6);

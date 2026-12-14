@@ -1819,8 +1819,8 @@ mod tests {
     }
 
     #[test]
-    fn default_smoothing_trails_the_pen_by_no_more_than_one_sample() {
-        let mut stab = StrokeStabilizer::new(&SmoothingConfig::default(), 1.0);
+    fn handwriting_smoothing_trails_the_pen_by_no_more_than_one_sample() {
+        let mut stab = StrokeStabilizer::new(&SmoothingConfig::handwriting(), 1.0);
         let mut out = Vec::new();
         for i in 0..30 {
             stab.push(
@@ -1834,10 +1834,7 @@ mod tests {
 
     #[test]
     fn arithmetic_mean_buffer_10_prefills_and_finalizes_smoothly_to_endpoint() {
-        let cfg = SmoothingConfig {
-            buffer_size: 10,
-            ..SmoothingConfig::default()
-        };
+        let cfg = SmoothingConfig::default();
         let mut stab = StrokeStabilizer::new(&cfg, 1.0);
         let mut out = Vec::new();
         stab.push(StrokeSample::from_xy_pressure(0.0, 0.0, 0.5), &mut out);
@@ -1935,10 +1932,7 @@ mod tests {
 
     #[test]
     fn arithmetic_buffer_filters_micro_motion_updates_first_pressure_and_avoids_reversal_loop() {
-        let cfg = SmoothingConfig {
-            buffer_size: 10,
-            ..SmoothingConfig::default()
-        };
+        let cfg = SmoothingConfig::default();
         let mut stab = StrokeStabilizer::new(&cfg, 1.0);
         let mut out = Vec::new();
         stab.push(StrokeSample::from_xy_pressure(10.0, 10.0, 0.2), &mut out);

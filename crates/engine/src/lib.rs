@@ -202,7 +202,8 @@ impl Session {
                 PenSettings::brush_pen(),
                 PenSettings::highlighter(),
                 PenSettings::pencil(),
-            ],
+            ]
+            .map(PenSettings::for_writing),
             eraser_mode: EraserMode::StrokeEraser,
             eraser_size: 22.0,
             eraser_highlighter_only: false,

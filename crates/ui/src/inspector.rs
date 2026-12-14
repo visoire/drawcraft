@@ -821,7 +821,7 @@ fn draw_settings_header(app: &mut DrawCraftApp, ui: &mut egui::Ui, kind: PenKind
                     )
                     .clicked()
                 {
-                    let mut defaults = PenSettings::for_kind(kind);
+                    let mut defaults = PenSettings::for_kind(kind).for_writing();
                     if let Some(size) = UserStudioConfig::DEFAULT_PEN_SIZES.get(kind.index()) {
                         defaults.size = *size;
                     }
@@ -1328,7 +1328,7 @@ mod tests {
         for kind in PenKind::ALL {
             assert_eq!(
                 app.session.pen(*kind).smoothing,
-                drawcraft_doc::SmoothingConfig::default()
+                drawcraft_doc::SmoothingConfig::handwriting()
             );
             assert_eq!(app.session.pen(*kind).smoothing.buffer_size, 3);
         }
@@ -1483,7 +1483,7 @@ mod tests {
         assert_eq!(after.pressure_curve, before.pressure_curve);
         assert_eq!(
             app.session.pen(PenKind::FountainPen).smoothing,
-            drawcraft_doc::SmoothingConfig::default()
+            drawcraft_doc::SmoothingConfig::handwriting()
         );
     }
 
