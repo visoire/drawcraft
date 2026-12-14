@@ -434,7 +434,7 @@ fn draw_theme_switch(app: &mut DrawCraftApp, ui: &mut egui::Ui, switch_id_salt: 
         })
         .collect();
     let width = ui.available_width().clamp(150.0, 170.0);
-    let height = ui.available_height().min(32.0);
+    let height = crate::icons::min_target(ui.ctx(), 32.0);
     let clicked = ui
         .allocate_ui(Vec2::new(width, height), |ui| {
             segmented_switch(
@@ -463,7 +463,7 @@ fn draw_folder_style_switch(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Token
         .map(|&s| SwitchOption::new(None, Some(s.label()), s.label(), true))
         .collect();
     let width = ui.available_width().clamp(180.0, 230.0);
-    let height = ui.available_height().min(32.0);
+    let height = crate::icons::min_target(ui.ctx(), 32.0);
     let clicked = ui
         .allocate_ui(Vec2::new(width, height), |ui| {
             segmented_switch(
