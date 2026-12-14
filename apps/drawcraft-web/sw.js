@@ -7,10 +7,14 @@
  * - Never intercepts cross-origin requests (sync servers keep their own credentials).
  * Bump CACHE_VERSION on every release so old caches are removed.
  */
-const CACHE_VERSION = 'drawcraft-shell-v5';
+const CACHE_VERSION = 'drawcraft-shell-v6';
 const PRECACHE = [
   './',
   'index.html',
+  // The app itself: the first visit loads these before the worker controls the page, so without
+  // precaching them a single visit is not enough to start offline.
+  'drawcraft_app.js',
+  'drawcraft_app_bg.wasm',
   'manifest.webmanifest',
   'storage_adapter.js',
   'audio_adapter.js',
