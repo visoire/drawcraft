@@ -6952,6 +6952,39 @@ impl CustomPenPreset {
     }
 }
 
+/// How library folders are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderStyle {
+    /// The flat two-tone folder.
+    #[default]
+    Classic,
+    /// Matte graphite panels with a sheet of paper; a folder's own colour tints them.
+    Graphite,
+    /// Soft gradients of the folder's colour.
+    Color,
+    /// A frosted front over a colourful back.
+    Glass,
+}
+
+impl FolderStyle {
+    /// The styles offered under "Modern folders".
+    pub const MODERN: &[Self] = &[Self::Graphite, Self::Color, Self::Glass];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Graphite => "Graphite",
+            Self::Color => "Color",
+            Self::Glass => "Glass",
+        }
+    }
+
+    pub const fn is_classic(&self) -> bool {
+        matches!(self, Self::Classic)
+    }
+}
+
 /// Application workspace UI color theme.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UiTheme {
@@ -7936,9 +7969,9 @@ pub struct UserStudioConfig {
     /// Mirrors the page and tool drawers so a left-handed palm never reaches the toolbar.
     #[serde(default, skip_serializing_if = "is_false")]
     pub left_handed: bool,
-    /// Draw library folders in the modern design (paper sheet between two shaded panels).
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub modern_folders: bool,
+    /// The design library folders are drawn in.
+    #[serde(default, skip_serializing_if = "FolderStyle::is_classic")]
+    pub folder_style: FolderStyle,
     /// `false` (default) is Pencil-only: the pencil draws and fingers pan/zoom. `true` lets a single finger draw too.
     #[serde(default, skip_serializing_if = "is_false")]
     pub finger_drawing: bool,
@@ -8013,7 +8046,7 @@ impl Default for UserStudioConfig {
             saved_elements: Vec::new(),
             stylus_buttons: StylusButtonConfig::default(),
             left_handed: false,
-            modern_folders: false,
+            folder_style: FolderStyle::Classic,
             finger_drawing: false,
             grow_page: false,
             pdf_dark_mode: false,
@@ -8043,7 +8076,7 @@ impl UserStudioConfig {
             out.theme = self.theme;
             out.auto_contrast_with_theme = self.auto_contrast_with_theme;
             out.ui_scale = self.ui_scale;
-            out.modern_folders = self.modern_folders;
+            out.folder_style = self.folder_style;
             out.pdf_filter = self.pdf_filter;
             out.pdf_filter_strength = self.pdf_filter_strength;
             out.pdf_contrast = self.pdf_contrast;
@@ -8668,7 +8701,7 @@ impl UserStudioConfig {
             saved_elements,
             stylus_buttons: self.stylus_buttons.sanitized(),
             left_handed: self.left_handed,
-            modern_folders: self.modern_folders,
+            folder_style: self.folder_style,
             finger_drawing: self.finger_drawing,
             grow_page: self.grow_page,
             pdf_dark_mode: self.pdf_dark_mode,

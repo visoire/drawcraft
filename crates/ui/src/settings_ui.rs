@@ -50,6 +50,23 @@ pub(crate) fn row(ui: &mut egui::Ui, t: &Tokens, label: &str, control: impl FnOn
     });
 }
 
+/// A percentage slider with its value beside it, both centred in a row.
+pub(crate) fn percent_slider(
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+) -> egui::Response {
+    let resp = ui.add(egui::Slider::new(value, range).show_value(false));
+    ui.add_space(4.0);
+    ui.label(
+        egui::RichText::new(format!("{:.0}%", *value * 100.0))
+            .size(13.0)
+            .color(t.text_muted),
+    );
+    resp
+}
+
 /// A full-width row that is one click target.
 fn clickable_row(ui: &mut egui::Ui, t: &Tokens, label: &str) -> (Rect, egui::Response) {
     let size = vec2(ui.available_width(), row_height(ui));

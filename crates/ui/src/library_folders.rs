@@ -790,16 +790,17 @@ pub(crate) fn paint_studio_folder_icon(
     rect: Rect,
     custom_color: Option<Color>,
     icon_key: Option<&str>,
-    modern: bool,
+    style: drawcraft_doc::FolderStyle,
     t: &Tokens,
 ) {
-    if modern {
+    if !style.is_classic() {
         let base = custom_color.map(to_color32);
-        let face = crate::modern_folder::paint(p, rect, base, t);
+        let (face, emblem) =
+            crate::modern_folder::paint(p, rect, style, base, DEFAULT_FOLDER_BLUE, t);
         if let Some(icon) = icon_key.and_then(crate::icons::folder_icon_from_key) {
             let dim = (face.height() * 0.44).clamp(16.0, 40.0);
             let icon_rect = Rect::from_center_size(face.center(), Vec2::splat(dim));
-            paint_icon(p, icon_rect, icon, Color32::from_white_alpha(185));
+            paint_icon(p, icon_rect, icon, emblem);
         }
         return;
     }
@@ -1737,7 +1738,7 @@ pub(crate) fn draw_subfolder_tiles(
                     node,
                     tile_w,
                     can_add,
-                    app.session.prefs.modern_folders,
+                    app.session.prefs.folder_style,
                     t,
                     &mut actions,
                 ));
@@ -1755,7 +1756,7 @@ fn draw_folder_tile(
     node: &FolderNode,
     tile_w: f32,
     can_add: bool,
-    modern: bool,
+    style: drawcraft_doc::FolderStyle,
     t: &Tokens,
     actions: &mut Vec<LibraryAction>,
 ) -> Rect {
@@ -1825,7 +1826,7 @@ fn draw_folder_tile(
             folder_rect.translate(Vec2::new(0.0, lift)),
             node.color,
             node.icon.as_deref(),
-            modern,
+            style,
             t,
         );
 

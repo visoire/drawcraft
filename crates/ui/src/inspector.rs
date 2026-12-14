@@ -2,7 +2,7 @@
 //! stroke preview, studio appearance, and live Telemetry.
 
 use drawcraft_doc::{
-    PenKind, PenSettings, StabilizationPreset, StrokeSample, StylusButtonAction,
+    FolderStyle, PenKind, PenSettings, StabilizationPreset, StrokeSample, StylusButtonAction,
     StylusButtonConfig, UserStudioConfig,
 };
 use drawcraft_geom::Affine2;
@@ -455,6 +455,35 @@ fn draw_theme_switch(app: &mut DrawCraftApp, ui: &mut egui::Ui, switch_id_salt: 
     }
 }
 
+fn draw_folder_style_switch(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let current = app.session.prefs.folder_style;
+    let active = FolderStyle::MODERN.iter().position(|&s| s == current);
+    let options: Vec<SwitchOption<'_>> = FolderStyle::MODERN
+        .iter()
+        .map(|&s| SwitchOption::new(None, Some(s.label()), s.label(), true))
+        .collect();
+    let width = ui.available_width().clamp(180.0, 230.0);
+    let height = ui.available_height().min(32.0);
+    let clicked = ui
+        .allocate_ui(Vec2::new(width, height), |ui| {
+            segmented_switch(
+                ui,
+                "inspector_folder_style",
+                &options,
+                active,
+                SwitchLayout::EqualWidth,
+                t,
+            )
+            .0
+        })
+        .inner;
+    if let Some(&style) = clicked.and_then(|idx| FolderStyle::MODERN.get(idx)) {
+        let _ = app
+            .session
+            .execute("theme.set", &json!({ "folder_style": style }));
+    }
+}
+
 fn step_button<'a>(sign: &'a str, t: &Tokens) -> egui::Button<'a> {
     egui::Button::new(RichText::new(sign).size(16.0).color(t.text)).min_size(Vec2::new(32.0, 28.0))
 }
@@ -506,7 +535,8 @@ pub(crate) fn draw_appearance_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t:
             draw_theme_switch(app, ui, "inspector_theme_switch", t);
         });
         crate::settings_ui::divider(ui, t);
-        let mut modern = app.session.prefs.modern_folders;
+        let style = app.session.prefs.folder_style;
+        let mut modern = !style.is_classic();
         if crate::settings_ui::toggle(
             ui,
             t,
@@ -514,9 +544,20 @@ pub(crate) fn draw_appearance_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t:
             &mut modern,
             "Shaded folders with a sheet of paper inside.",
         ) {
+            let next = if modern {
+                FolderStyle::Graphite
+            } else {
+                FolderStyle::Classic
+            };
             let _ = app
                 .session
-                .execute("theme.set", &json!({ "modern_folders": modern }));
+                .execute("theme.set", &json!({ "folder_style": next }));
+        }
+        if !style.is_classic() {
+            crate::settings_ui::divider(ui, t);
+            crate::settings_ui::row(ui, t, "Folder style", |ui| {
+                draw_folder_style_switch(app, ui, t);
+            });
         }
         crate::settings_ui::divider(ui, t);
         let mut auto_contrast = app.session.prefs.auto_contrast_with_theme;

@@ -6,8 +6,9 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ### Added
 
-- Settings: "Modern folders" draws library folders as shaded panels with a sheet of paper, tinted by
-  the folder's colour.
+- Settings: "Modern folders" draws library folders as layered panels with a sheet of paper, in
+  three styles: Graphite (matte, tinted by a folder's own colour), Color (soft gradients) and Glass
+  (a frosted front).
 - Trash: each notebook can be deleted for good (tap Delete, then confirm).
 
 ### Changed

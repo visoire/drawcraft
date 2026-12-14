@@ -469,10 +469,7 @@ pub(crate) fn draw_pdf_filter_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t:
         crate::settings_ui::divider(ui, t);
         if filter != PdfFilter::None {
             crate::settings_ui::row(ui, t, "Strength", |ui| {
-                let resp = ui.add(
-                    egui::Slider::new(&mut strength, 0.0..=1.0)
-                        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                );
+                let resp = crate::settings_ui::percent_slider(ui, t, &mut strength, 0.0..=1.0);
                 if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
                     run(
                         app,
@@ -493,10 +490,7 @@ pub(crate) fn draw_pdf_filter_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t:
         ] {
             let mut value = current;
             crate::settings_ui::row(ui, t, label, |ui| {
-                let resp = ui.add(
-                    egui::Slider::new(&mut value, lo..=hi)
-                        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                );
+                let resp = crate::settings_ui::percent_slider(ui, t, &mut value, lo..=hi);
                 if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
                     run(app, "prefs.setStudy", json!({ key: value }));
                 }
