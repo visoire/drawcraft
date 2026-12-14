@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use drawcraft_tablet::palm::{Gesture, PalmRejection};
 use drawcraft_tablet::stylus::{InputKind, RawPointer, StylusSample};
-use drawcraft_ui::TouchSourceEvent;
 use drawcraft_ui::stylus::{PenContactEvent, PenContactKind, PenSample};
+use drawcraft_ui::{CoalescedMove, TouchSourceEvent};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
@@ -17,6 +17,7 @@ const MAX_QUEUED_GESTURES: usize = 16;
 
 const MAX_QUEUED_SAMPLES: usize = 2048;
 const MAX_QUEUED_CONTACTS: usize = 512;
+const MAX_QUEUED_MOVES: usize = 256;
 const MIN_WEB_CONTACT_PRESSURE: f32 = 0.02;
 const CONTEXTMENU_SUPPRESS_GRACE_MS: f64 = 750.0;
 
@@ -33,6 +34,8 @@ enum PointerPhase {
 #[derive(Default)]
 struct WebStylusState {
     samples: Vec<PenSample>,
+    /// Full-rate pen positions of the moves the UI has not seen yet.
+    moves: Vec<CoalescedMove>,
     contact_events: Vec<PenContactEvent>,
     pen_active: bool,
     pen_end_eraser: Option<bool>,
@@ -94,6 +97,12 @@ impl WebStylusHandle {
     pub fn drain_samples(&self) -> Vec<PenSample> {
         let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         std::mem::take(&mut g.samples)
+    }
+
+    /// Positions the browser bundled into pen moves since the last call.
+    pub fn drain_coalesced_moves(&self) -> Vec<CoalescedMove> {
+        let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut g.moves)
     }
 
     pub fn drain_contact_events(&self) -> Vec<PenContactEvent> {
@@ -548,6 +557,17 @@ fn handle_pointer_event(
     let button = ev.button();
     let buttons = ev.buttons();
     let (barrel, secondary, eraser) = decode_pen_flags(phase, button, buttons);
+    let coalesced = if phase == PointerPhase::Move {
+        safe_coalesced_events(ev)
+    } else {
+        Vec::new()
+    };
+    // Only a pen on the glass draws; hovering needs no extra positions.
+    let full_rate_move = if buttons != 0 {
+        coalesced_move(canvas, ev, &coalesced)
+    } else {
+        None
+    };
 
     let extracted_samples: Vec<PenSample> =
         if matches!(phase, PointerPhase::Cancel | PointerPhase::Leave) {
@@ -557,7 +577,6 @@ fn handle_pointer_event(
                 ..Default::default()
             }]
         } else if phase == PointerPhase::Move {
-            let coalesced = safe_coalesced_events(ev);
             if coalesced.is_empty() {
                 vec![pen_sample(ev, phase, barrel, secondary, eraser)]
             } else {
@@ -615,12 +634,39 @@ fn handle_pointer_event(
     for sample in extracted_samples {
         push_bounded_sample(&mut g.samples, sample);
     }
+    if let Some(full_rate_move) = full_rate_move {
+        if g.moves.len() >= MAX_QUEUED_MOVES {
+            g.moves.remove(0);
+        }
+        g.moves.push(full_rate_move);
+    }
 
     let contact_queued = record_fallback_contact(&mut g, pointer_id, pos, modifiers, phase);
     contact_queued
         || prev_barrel != barrel
         || prev_secondary != secondary
         || prev_eraser != Some(eraser)
+}
+
+/// The canvas positions bundled into one move, ending at the position of the event itself.
+/// `None` when there is nothing in between, or the browser does not offer coalesced events.
+fn coalesced_move(
+    canvas: &web_sys::HtmlCanvasElement,
+    ev: &web_sys::PointerEvent,
+    coalesced: &[web_sys::PointerEvent],
+) -> Option<CoalescedMove> {
+    let between = coalesced.len().checked_sub(1).filter(|&n| n > 0)?;
+    let rect = canvas.get_bounding_client_rect();
+    let (left, top) = (rect.left() as f32, rect.top() as f32);
+    // Read as numbers: the typed accessors cut positions down to whole pixels.
+    let local = |e: &web_sys::PointerEvent| {
+        let x = reflect_f32(e, "clientX")?;
+        let y = reflect_f32(e, "clientY")?;
+        Some(egui::pos2(x - left, y - top))
+    };
+    let mut points: Vec<egui::Pos2> = coalesced.iter().take(between).filter_map(local).collect();
+    points.push(local(ev)?);
+    Some(CoalescedMove { points })
 }
 
 fn record_fallback_contact(

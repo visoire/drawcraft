@@ -11,11 +11,14 @@
 )]
 
 pub use audio_ui::{AudioHost, AudioStatus, Playback};
+pub use coalesce::CoalescedMove;
 
 pub mod account_modal;
 mod audio_ui;
+mod board_thumb;
 pub mod canvas;
 pub mod chrome;
+mod coalesce;
 pub mod color_picker;
 pub mod customization_modals;
 pub mod export_modal;
@@ -29,6 +32,7 @@ pub mod library_folders;
 #[cfg(not(target_arch = "wasm32"))]
 mod live_wait;
 pub mod modal;
+mod modern_folder;
 pub mod motion;
 pub mod page_format_picker;
 pub mod pages_sidebar;
@@ -37,6 +41,7 @@ pub mod profile_screen;
 mod scan;
 mod scan_review;
 pub mod search_bar;
+mod settings_ui;
 pub mod study_ui;
 pub mod stylus;
 pub mod sync_worker;
@@ -264,6 +269,8 @@ pub struct ViewState {
     /// The open corner review of a scan.
     pub(crate) scan_review: Option<scan_review::ScanReview>,
     pub library_show_trash: bool,
+    /// Trash entry (notebook id, deletion time) whose permanent deletion awaits a second tap.
+    pub(crate) trash_delete_armed: Option<(String, i64)>,
     pub last_autosave_s: f64,
     /// Pacing of autosave retries after failed writes (1 s doubling to 32 s).
     pub autosave_backoff: drawcraft_storage::RetryBackoff,
@@ -430,7 +437,6 @@ pub struct ViewState {
     pub cached_ink_filter: drawcraft_color::PdfFilter,
     pub motion: motion::MotionState,
     pub(crate) context_tray: toolbar::ContextTrayTransition,
-    pub(crate) color_dock: toolbar::ColorDockState,
     pub color_picker: color_picker::ColorPickerState,
     pub account: account_modal::AccountDraftState,
     pub last_ctx_zoom: Option<f32>,
@@ -488,6 +494,7 @@ impl Default for ViewState {
             scan_review: None,
             audio: audio_ui::AudioView::default(),
             library_show_trash: false,
+            trash_delete_armed: None,
             last_autosave_s: 0.0,
             autosave_backoff: drawcraft_storage::RetryBackoff::default(),
             autosave_retry_at_s: 0.0,
@@ -635,7 +642,6 @@ impl Default for ViewState {
             cached_ink_filter: drawcraft_color::PdfFilter::None,
             motion: motion::MotionState::default(),
             context_tray: toolbar::ContextTrayTransition::default(),
-            color_dock: toolbar::ColorDockState::default(),
             color_picker: color_picker::ColorPickerState::default(),
             account: account_modal::AccountDraftState::default(),
             last_ctx_zoom: None,
@@ -785,6 +791,9 @@ pub enum ClipboardImagePayload {
 }
 
 pub type TabletPollFn = Box<dyn FnMut() -> Vec<stylus::PenSample>>;
+pub type CoalescedMovesFn = Box<dyn FnMut() -> Vec<CoalescedMove>>;
+/// Red, green and blue of the colour the host should paint around the app.
+pub type ChromeColorFn = Box<dyn FnMut(u8, u8, u8)>;
 pub type PenPointerIdFn = Box<dyn Fn() -> Option<u64>>;
 pub type PenEndFn = Box<dyn Fn() -> Option<bool>>;
 pub type BarrelDownFn = Box<dyn Fn() -> bool>;
@@ -877,6 +886,10 @@ pub type PointerIsDirectTouchFn = Box<dyn FnMut() -> bool>;
 #[derive(Default)]
 pub struct PlatformHooks {
     pub tablet_poll: Option<TabletPollFn>,
+    /// Pen positions the host bundled between two move events; see [`CoalescedMove`].
+    pub coalesced_moves: Option<CoalescedMovesFn>,
+    /// Told the theme's toolbar colour when it changes, for the area outside the canvas.
+    pub chrome_color: Option<ChromeColorFn>,
     pub pen_pointer_id: Option<PenPointerIdFn>,
     pub pen_end: Option<PenEndFn>,
     pub barrel_down: Option<BarrelDownFn>,
@@ -2718,6 +2731,18 @@ impl eframe::App for DrawCraftApp {
         let os_pen_id = self.hooks.pen_pointer_id.as_ref().and_then(|f| f());
         self.stylus
             .sanitize_raw_input(raw_input, os_pen_id, self.hooks.pen_pointer_id.is_some());
+        if let Some(set_color) = self.hooks.chrome_color.as_mut() {
+            let color = theme::Tokens::for_theme(self.session.prefs.theme).toolbar_bg;
+            let id = egui::Id::unique("drawcraft_host_chrome_color");
+            if ctx.data(|d| d.get_temp::<egui::Color32>(id)) != Some(color) {
+                ctx.data_mut(|d| d.insert_temp(id, color));
+                set_color(color.r(), color.g(), color.b());
+            }
+        }
+        // After sanitizing, which pairs pointer and touch events by their order.
+        if let Some(poll) = self.hooks.coalesced_moves.as_mut() {
+            coalesce::expand_coalesced_moves(&mut raw_input.events, &poll(), ctx.zoom_factor());
+        }
         if let Some(poll) = self.hooks.tablet_poll.as_mut() {
             let samples = poll();
             if !samples.is_empty() {

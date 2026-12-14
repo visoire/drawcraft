@@ -28,6 +28,9 @@ pub(crate) fn page_affine(app: &DrawCraftApp) -> Affine2 {
 }
 
 fn compute_fit_view(app: &DrawCraftApp, rect: Rect) -> (f32, [f64; 2]) {
+    if app.session.doc.is_board() {
+        return compute_board_view(app, rect);
+    }
     let w = f32::from(app.session.doc.width as u16).max(64.0);
     let h = f32::from(app.session.doc.height as u16).max(64.0);
     let pad = 40.0_f32;
@@ -37,6 +40,30 @@ fn compute_fit_view(app: &DrawCraftApp, rect: Rect) -> (f32, [f64; 2]) {
     let ox = f64::from(rect.center().x) - f64::from(w) * f64::from(scale) * 0.5;
     let oy = f64::from(rect.center().y) - f64::from(h) * f64::from(scale) * 0.5;
     (scale, [ox, oy])
+}
+
+/// A whiteboard opens at full size in its middle. With content, the view is centred on it and
+/// zoomed out only as far as needed to show all of it.
+fn compute_board_view(app: &DrawCraftApp, rect: Rect) -> (f32, [f64; 2]) {
+    let doc = &app.session.doc;
+    let middle = f64::from(drawcraft_doc::BOARD_SIDE) * 0.5;
+    let mut center = [middle, middle];
+    let mut scale = 1.0_f32;
+    let bounds = doc
+        .pages
+        .get(doc.active_page_index())
+        .and_then(drawcraft_doc::NotebookPage::content_bounds);
+    if let Some(b) = bounds {
+        center = [b.x + b.w * 0.5, b.y + b.h * 0.5];
+        let fit_w = (rect.width() - 80.0).max(100.0) / (b.w.max(1.0) as f32);
+        let fit_h = (rect.height() - 80.0).max(100.0) / (b.h.max(1.0) as f32);
+        scale = fit_w.min(fit_h).clamp(0.15, 1.0);
+    }
+    let pan = [
+        f64::from(rect.center().x) - center[0] * f64::from(scale),
+        f64::from(rect.center().y) - center[1] * f64::from(scale),
+    ];
+    (scale, pan)
 }
 
 /// The view a "fit page" produced, and the canvas size it was made for.
@@ -150,6 +177,36 @@ struct PaperCacheKey {
     height: u32,
     color_key: (UiTheme, bool, PaperColor),
     zoom_bits: u32,
+    /// Which part of a whiteboard the markings were made for; `(0, 0)` for a page.
+    tile: (i64, i64),
+}
+
+/// Whiteboard markings are made for the visible part plus this much around it, in page points.
+const BOARD_TILE: f64 = 512.0;
+
+/// The part of the page that needs paper markings, as `[min_x, min_y, max_x, max_y]`, and the
+/// tile it belongs to. A page is always marked whole.
+fn marked_area(p: &egui::Painter, doc: &Document, xf: Affine2) -> ([f64; 4], (i64, i64)) {
+    if !doc.is_board() {
+        return (
+            [0.0, 0.0, f64::from(doc.width), f64::from(doc.height)],
+            (0, 0),
+        );
+    }
+    let clip = p.clip_rect();
+    let min = xf.to_page(Point::new(f64::from(clip.min.x), f64::from(clip.min.y)));
+    let max = xf.to_page(Point::new(f64::from(clip.max.x), f64::from(clip.max.y)));
+    let tile = (
+        (min.x / BOARD_TILE).floor() as i64,
+        (min.y / BOARD_TILE).floor() as i64,
+    );
+    let area = [
+        min.x - BOARD_TILE,
+        min.y - BOARD_TILE,
+        max.x + BOARD_TILE,
+        max.y + BOARD_TILE,
+    ];
+    (area, tile)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -354,14 +411,24 @@ fn push_paper_line(shapes: &mut Vec<Shape>, a: Pos2, b: Pos2, stroke: Stroke) {
     shapes.push(Shape::line_segment([a, b], stroke));
 }
 
-fn build_dotted_shapes(w: f64, h: f64, line_c: Color32, xf: Affine2) -> Vec<Shape> {
-    let step = 24.0;
+fn build_dotted_shapes(
+    w: f64,
+    h: f64,
+    visible: [f64; 4],
+    line_c: Color32,
+    xf: Affine2,
+) -> Vec<Shape> {
+    // Far zoomed out, every second dot is enough to read as dotted paper.
+    let step = if xf.scale < 0.5 { 48.0 } else { 24.0 };
+    let [min_x, min_y, max_x, max_y] = visible;
+    let first = |min: f64| ((min / step).floor() * step).max(step);
+    let (w, h) = ((max_x + step).min(w), (max_y + step).min(h));
     let r = (1.25 * app_scale(xf)).clamp(0.7, 2.5);
     let mut out = Vec::new();
     let mut mesh = Mesh::default();
-    let mut y = step;
+    let mut y = first(min_y);
     while y <= h - step {
-        let mut x = step;
+        let mut x = first(min_x);
         while x <= w - step {
             if mesh.vertices.len() + 7 > MAX_BATCH_VERTICES {
                 out.push(Shape::mesh(Arc::new(std::mem::take(&mut mesh))));
@@ -394,6 +461,7 @@ fn build_paper_markings(
     let h = f64::from(doc.height);
     let lw = (1.0 * app_scale(xf)).clamp(0.6, 2.0);
     let mut shapes = Vec::new();
+    let (visible, _) = marked_area(p, doc, xf);
 
     match doc.paper_template {
         PaperTemplate::Blank => {}
@@ -443,7 +511,7 @@ fn build_paper_markings(
                 x += step;
             }
         }
-        PaperTemplate::Dotted => return build_dotted_shapes(w, h, line_c, xf),
+        PaperTemplate::Dotted => return build_dotted_shapes(w, h, visible, line_c, xf),
         PaperTemplate::Cornell => {
             let header_y = 110.0_f64.min(h * 0.25);
             let footer_y = (h - 200.0).max(header_y + 60.0);
@@ -558,7 +626,13 @@ fn draw_paper_template(
     xf: Affine2,
 ) {
     let bg = to_color32(colors.background);
-    paint_page_sheet_base(p, page_rect, bg);
+    let board = app.session.doc.is_board();
+    if board {
+        // A whiteboard is paper all over: no sheet, no edges, no desk around it.
+        p.rect_filled(p.clip_rect(), CornerRadius::ZERO, bg);
+    } else {
+        paint_page_sheet_base(p, page_rect, bg);
+    }
 
     let (auto_contrast, paper_color) = crate::effective_doc_ink_context(app);
     let key = PaperCacheKey {
@@ -571,6 +645,7 @@ fn draw_paper_template(
         height: app.session.doc.height,
         color_key: (app.session.prefs.theme, auto_contrast, paper_color),
         zoom_bits: app.view.zoom.to_bits(),
+        tile: marked_area(p, &app.session.doc, xf).1,
     };
     let cache = &mut app.canvas_cache.paper;
     if cache.key.as_ref() == Some(&key) {
@@ -599,6 +674,9 @@ fn draw_paper_template(
 
     for shape in &cache.shapes {
         p.add(shape.clone());
+    }
+    if board {
+        return;
     }
 
     p.add(Shape::Rect(
@@ -1554,7 +1632,11 @@ fn ruler_geometry(app: &DrawCraftApp) -> (Point, Point, Point, f64, f64) {
     let length = if app.view.ruler_length.is_finite() && app.view.ruler_length > 0.0 {
         app.view.ruler_length
     } else {
-        f64::from(app.session.doc.width) * 0.72
+        if app.session.doc.is_board() {
+            1150.0
+        } else {
+            f64::from(app.session.doc.width) * 0.72
+        }
     };
     let depth = if app.view.ruler_depth.is_finite() && app.view.ruler_depth > 0.0 {
         app.view.ruler_depth
@@ -3219,7 +3301,7 @@ fn update_canvas_cursor_icon(app: &DrawCraftApp, ui: &egui::Ui, resp: &egui::Res
     } else if ruler_move_hover {
         egui::CursorIcon::Grab
     } else if app.view.shape_insert_mode {
-        egui::CursorIcon::Crosshair
+        egui::CursorIcon::None
     } else if ui.input(|i| i.modifiers.command)
         && ui
             .input(|i| i.pointer.hover_pos())
@@ -3233,7 +3315,7 @@ fn update_canvas_cursor_icon(app: &DrawCraftApp, ui: &egui::Ui, resp: &egui::Res
         egui::CursorIcon::Text
     } else if app.session.active_tool == ToolKind::Select {
         selection_cursor.unwrap_or(if app.view.freeform_lasso_mode {
-            egui::CursorIcon::Crosshair
+            egui::CursorIcon::None
         } else {
             egui::CursorIcon::Default
         })
@@ -8228,21 +8310,6 @@ fn paint_ruler(
     );
 }
 
-fn draw_locator_ticks(p: &egui::Painter, center: Pos2, r: f32, fg: Color32, halo: Color32) {
-    let inner = r + 2.5;
-    let outer = r + 6.0;
-    let offsets = [
-        (Vec2::new(inner, 0.0), Vec2::new(outer, 0.0)),
-        (Vec2::new(-inner, 0.0), Vec2::new(-outer, 0.0)),
-        (Vec2::new(0.0, inner), Vec2::new(0.0, outer)),
-        (Vec2::new(0.0, -inner), Vec2::new(0.0, -outer)),
-    ];
-    for (a, b) in offsets {
-        p.line_segment([center + a, center + b], Stroke::new(2.0, halo));
-        p.line_segment([center + a, center + b], Stroke::new(1.0, fg));
-    }
-}
-
 fn draw_pen_cursor(app: &DrawCraftApp, p: &egui::Painter, hover: Pos2, paper_bg: Color32) {
     let pen = app.session.active_pen();
     let cur_p = if has_active_live(app) {
@@ -8255,34 +8322,26 @@ fn draw_pen_cursor(app: &DrawCraftApp, p: &egui::Painter, hover: Pos2, paper_bg:
     } else {
         1.0
     };
+    // A plain gray dot as wide as the stroke.
     let r = (pen.size * 0.5 * p_factor * app.view.zoom).clamp(2.0, 120.0);
-    let (auto_contrast, eff_paper_color) = crate::effective_doc_ink_context(app);
-    let resolved = eff_paper_color.display_ink_color(
-        app.session.prefs.theme,
-        auto_contrast,
-        pen.color,
-        matches!(pen.kind, drawcraft_doc::PenKind::Highlighter),
-    );
-    // A visible dark-gray ring and center dot (white halo on dark paper): it must read on every
-    // paper tint and never be confused with the ink color. `resolved` only matters for the tip.
-    let _ = resolved;
-    let ring = CURSOR_GRAY;
-    let halo = contrast_halo(ring, paper_bg);
-
-    p.circle_stroke(hover, r, Stroke::new(2.8, halo));
-    p.circle_stroke(hover, r, Stroke::new(1.5, ring));
-    if pen.kind == PenKind::Pencil {
-        let off = (r + 3.0).clamp(5.0, 14.0);
-        for [dx, dy] in [[-1.0_f32, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]] {
-            p.circle_filled(hover + Vec2::new(dx * off * 0.7, dy * off * 0.7), 1.1, ring);
-        }
-    }
-    if r < 6.5 {
-        draw_locator_ticks(p, hover, r, ring, halo);
-    }
-    p.circle_filled(hover, 3.1, halo);
-    p.circle_filled(hover, 2.2, ring);
+    draw_cursor_dot(p, hover, r, paper_bg);
 }
+
+/// Gray dot under the pointer. Wide ones turn see-through so the page stays readable, and a thin
+/// halo keeps it visible on dark paper.
+fn draw_cursor_dot(p: &egui::Painter, hover: Pos2, r: f32, paper_bg: Color32) {
+    let fill = if r > 6.0 {
+        Color32::from_rgba_unmultiplied(DOT_GRAY.r(), DOT_GRAY.g(), DOT_GRAY.b(), 110)
+    } else {
+        DOT_GRAY
+    };
+    p.circle_filled(hover, r, fill);
+    let halo = contrast_halo(DOT_GRAY, paper_bg);
+    p.circle_stroke(hover, r + 0.5, Stroke::new(1.0, halo));
+}
+
+/// Gray of the pen cursor dot.
+const DOT_GRAY: Color32 = Color32::from_rgb(0x7C, 0x7C, 0x80);
 
 /// Dark gray used for the pen and eraser cursor rings and dots.
 const CURSOR_GRAY: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3C);
@@ -8340,6 +8399,7 @@ fn draw_cursor_and_tether(
             FontId::proportional(13.0),
             t.accent,
         );
+        draw_cursor_dot(p, hover, 3.5, paper_bg);
         return;
     }
 
@@ -8369,7 +8429,11 @@ fn draw_cursor_and_tether(
             p.circle_filled(hover, 3.6, laser);
             p.circle_filled(hover, 1.6, Color32::WHITE);
         }
-        ToolKind::Select => {}
+        ToolKind::Select => {
+            if app.view.freeform_lasso_mode {
+                draw_cursor_dot(p, hover, 3.5, paper_bg);
+            }
+        }
     }
 }
 
@@ -9658,7 +9722,7 @@ mod tests {
     }
 
     #[test]
-    fn fine_nib_draws_high_contrast_locator_ticks_and_same_frame_live_ink() {
+    fn fine_nib_hovers_as_a_gray_dot_and_draws_live_ink_in_the_same_frame() {
         let ctx = egui::Context::default();
         let mut app = setup_editor_app(&ctx);
         app.session
@@ -9695,17 +9759,14 @@ mod tests {
         assert!(
             circles
                 .iter()
-                .any(|c| c.center.distance(hover_pos) < 0.5 && c.stroke.color.a() >= 210),
-            "expected high-contrast reticle ring with minimum alpha >= 210"
+                .any(|c| c.center.distance(hover_pos) < 0.5 && c.fill == DOT_GRAY),
+            "expected a solid gray dot under the pointer"
         );
         let tick_count = segments
             .iter()
             .filter(|[a, b]| a.distance(hover_pos) < 16.0 && b.distance(hover_pos) < 16.0)
             .count();
-        assert!(
-            tick_count >= 8,
-            "expected 4 locator ticks (halo + foreground) for fine nib, got {tick_count}"
-        );
+        assert_eq!(tick_count, 0, "the pen cursor has no crosshair ticks");
         out_hover.drop_without_applying_deltas();
 
         // Drawing input and live-ribbon rendering must run on the exact same frame.

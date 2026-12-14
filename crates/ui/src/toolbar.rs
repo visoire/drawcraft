@@ -12,7 +12,7 @@ use egui::{Color32, CornerRadius, FontId, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::json;
 
 use crate::DrawCraftApp;
-use crate::color_picker::{ColorPopoverMode, same_rgb};
+use crate::color_picker::same_rgb;
 use crate::icons::{
     Icon, SwitchLayout, SwitchOption, compact_icon_button, compact_icon_button_width, icon_button,
     paint_icon, segmented_switch, segmented_switch_width,
@@ -30,20 +30,6 @@ const PATH_SIZE_TRACK_HEIGHT: f32 = 12.0;
 const PATH_SIZE_THUMB_RADIUS: f32 = 7.5;
 const PATH_SIZE_THUMB_HOVER_RADIUS: f32 = 8.4;
 const CONTEXT_TRAY_SETTLE_OFFSET_Y: f32 = 8.0;
-const COLOR_DOCK_OUTER_MARGIN: f32 = 12.0;
-const COLOR_DOCK_INNER_MARGIN_X: f32 = 6.0;
-const COLOR_DOCK_INNER_MARGIN_Y: f32 = 7.0;
-const COLOR_DOCK_GRIP_SIZE: Vec2 = Vec2::new(28.0, 18.0);
-const COLOR_DOCK_DIVIDER_H: f32 = 5.0;
-const COLOR_DOCK_ITEM_GAP: f32 = 2.0;
-const COLOR_DOCK_WILDCARD_SIZE: Vec2 = Vec2::new(28.0, 22.0);
-const COLOR_DOCK_SWATCH_SIZE: Vec2 = Vec2::new(28.0, 20.0);
-const COLOR_DOCK_GRID_CELL_SIZE: Vec2 = Vec2::new(20.0, 20.0);
-const COLOR_DOCK_PALETTE_BTN_SIZE: f32 = 28.0;
-const COLOR_DOCK_SETTLE_OFFSET_X: f32 = 8.0;
-const COLOR_DOCK_DRAG_SMOOTH_RATE: f32 = 34.0;
-const COLOR_DOCK_GLIDE_SMOOTH_RATE: f32 = 18.0;
-
 #[derive(Clone, Debug)]
 pub(crate) enum ContextTrayMode {
     Selection(Vec<crate::SelectedObject>),
@@ -57,7 +43,7 @@ pub(crate) enum ContextTrayMode {
 }
 
 #[derive(Clone, Debug)]
-enum ColorDockMode {
+enum ColorMode {
     Pen(PenKind),
     Selection {
         color: Color,
@@ -112,58 +98,6 @@ impl<M: Clone> TrayTransition<M> {
 
 pub(crate) type ContextTrayTransition = TrayTransition<ContextTrayMode>;
 
-/// Session state for the floating, draggable color dock.
-///
-/// Opens vertically docked to the left edge of the canvas until dragged by the user,
-/// glides smoothly during drags and resets, and stays within the visible workspace.
-#[derive(Clone, Debug)]
-pub(crate) struct ColorDockState {
-    transition: TrayTransition<ColorDockMode>,
-    custom_pos: Option<egui::Pos2>,
-    visual_pos: Option<egui::Pos2>,
-    drag_grab_offset: Option<egui::Vec2>,
-    is_dragging: bool,
-    pub(crate) last_rect: egui::Rect,
-    pub(crate) selected_wildcard: Option<PaletteTarget>,
-}
-
-impl Default for ColorDockState {
-    fn default() -> Self {
-        Self {
-            transition: TrayTransition::default(),
-            custom_pos: None,
-            visual_pos: None,
-            drag_grab_offset: None,
-            is_dragging: false,
-            last_rect: egui::Rect::NOTHING,
-            selected_wildcard: None,
-        }
-    }
-}
-
-impl ColorDockState {
-    fn clear_ephemeral(&mut self) {
-        self.visual_pos = None;
-        self.drag_grab_offset = None;
-        self.is_dragging = false;
-        self.last_rect = egui::Rect::NOTHING;
-    }
-
-    fn clamp_pos(pos: egui::Pos2, min_pos: egui::Pos2, max_pos: egui::Pos2) -> egui::Pos2 {
-        let x = if pos.x.is_finite() {
-            pos.x.clamp(min_pos.x, max_pos.x)
-        } else {
-            min_pos.x
-        };
-        let y = if pos.y.is_finite() {
-            pos.y.clamp(min_pos.y, max_pos.y)
-        } else {
-            min_pos.y
-        };
-        egui::pos2(x, y)
-    }
-}
-
 fn normalized_degrees(degrees: f64) -> f64 {
     if degrees.is_finite() {
         (degrees + 180.0).rem_euclid(360.0) - 180.0
@@ -192,13 +126,23 @@ fn tool_button_edge(ui: &egui::Ui) -> f32 {
     crate::icons::min_target(ui.ctx(), 28.0)
 }
 
-fn measure_center_zone(ui: &egui::Ui) -> f32 {
+fn measure_center_zone(app: &DrawCraftApp, ui: &egui::Ui) -> f32 {
     let b = tool_button_edge(ui);
     let cell = crate::icons::min_target(ui.ctx(), 22.0);
     let tools_w = 11.0 * (b + ZONE_ITEM_SPACING) + 24.0;
     let addons_w = 3.0 * (b + ZONE_ITEM_SPACING) + DIVIDER_WIDTH * 2.0;
-    // Three color swatches and three stroke-size dots with their dividers.
-    let quick_w = 6.0 * (cell + ZONE_ITEM_SPACING) + DIVIDER_WIDTH * 2.0 + 8.0 * ZONE_ITEM_SPACING;
+    let colors = match color_mode(app) {
+        Some(mode) => match palette_dock_spec(app, &mode) {
+            // The dots and the `+` button.
+            Some(spec) => quick_colors(app, spec.target).len() + 1,
+            None => LASER_COLOR_COUNT,
+        },
+        None => 0,
+    };
+    let sizes = if quick_size_pen(app).is_some() { 3 } else { 0 };
+    let quick_w = (colors + sizes) as f32 * (cell + ZONE_ITEM_SPACING)
+        + DIVIDER_WIDTH * 2.0
+        + 8.0 * ZONE_ITEM_SPACING;
     tools_w + addons_w + quick_w
 }
 
@@ -643,56 +587,6 @@ fn color_dot_sized(
     resp.on_hover_text(tooltip)
 }
 
-fn wildcard_dot_sized(
-    ui: &mut egui::Ui,
-    size: Vec2,
-    c: Color,
-    selected: bool,
-    tooltip: &str,
-    t: &Tokens,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let hover_t =
-        crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered() && !selected);
-    let select_t = crate::motion::hover_factor(ui.ctx(), resp.id.with("sel"), selected);
-
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        let center = rect.center();
-        let ring_r = crate::motion::lerp_f32(7.6, 8.0, hover_t.max(select_t));
-        let ring_w = crate::motion::lerp_f32(1.4, 1.7, hover_t.max(select_t));
-
-        const SEGMENTS: usize = 18;
-        for i in 0..SEGMENTS {
-            let a0 = (i as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
-            let a1 = ((i + 1) as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
-            let hue = (i as f32 + 0.5) / SEGMENTS as f32;
-            let seg_col = to_color32(Color::from_hsv(hue, 0.90, 0.95, 1.0));
-            let p0 = center + Vec2::new(a0.cos(), a0.sin()) * ring_r;
-            let p1 = center + Vec2::new(a1.cos(), a1.sin()) * ring_r;
-            p.line_segment([p0, p1], Stroke::new(ring_w, seg_col));
-        }
-
-        p.circle_filled(center, 5.8, to_color32(c));
-        let inner_rim = if t.is_dark {
-            Color32::from_white_alpha(44)
-        } else {
-            Color32::from_black_alpha(36)
-        };
-        p.circle_stroke(center, 5.8, Stroke::new(0.6, inner_rim));
-
-        if select_t > 0.01 {
-            let sel_r = crate::motion::lerp_f32(9.2, 10.0, select_t);
-            p.circle_stroke(
-                center,
-                sel_r,
-                Stroke::new(1.6, t.accent.gamma_multiply(select_t)),
-            );
-        }
-    }
-    resp.on_hover_text(tooltip)
-}
-
 fn color_dot(
     ui: &mut egui::Ui,
     c: Color,
@@ -1069,6 +963,8 @@ struct DockEntry<'a> {
 struct DockFlow<'a> {
     entries: Vec<DockEntry<'a>>,
     max_content_w: f32,
+    /// No control is drawn narrower than this (44 px on touch screens).
+    min_entry_w: f32,
     pending_divider: bool,
     pending_group: bool,
 }
@@ -1078,6 +974,7 @@ impl<'a> DockFlow<'a> {
         Self {
             entries: Vec::new(),
             max_content_w: max_content_w.max(120.0),
+            min_entry_w: 0.0,
             pending_divider: false,
             pending_group: false,
         }
@@ -1129,7 +1026,7 @@ impl<'a> DockFlow<'a> {
         self.pending_group = false;
         self.entries.push(DockEntry {
             width: if width.is_finite() {
-                width.max(0.0)
+                width.max(self.min_entry_w)
             } else {
                 0.0
             },
@@ -1696,107 +1593,15 @@ struct PaletteDockSpec {
     color_is_common: bool,
     target: PaletteTarget,
     picker_kind: PenKind,
-    include_contrast_tip: bool,
-    picker_tooltip: &'static str,
     action: PaletteApplyAction,
 }
 
-struct ColorDockLayout {
-    cols: usize,
-    cell_size: Vec2,
-    inner_w: f32,
-    frame_w: f32,
-    frame_h: f32,
-}
-
-fn plan_color_dock_layout(
-    swatch_count: usize,
-    has_wildcard: bool,
-    has_palette_btn: bool,
-    max_frame_h: f32,
-) -> ColorDockLayout {
-    let wildcard_block_h = if has_wildcard {
-        COLOR_DOCK_WILDCARD_SIZE.y
-            + COLOR_DOCK_ITEM_GAP
-            + COLOR_DOCK_DIVIDER_H
-            + COLOR_DOCK_ITEM_GAP
-    } else {
-        0.0
-    };
-    let palette_block_h = if has_palette_btn {
-        4.0 + COLOR_DOCK_PALETTE_BTN_SIZE
-    } else {
-        0.0
-    };
-    let overhead_h = COLOR_DOCK_INNER_MARGIN_Y * 2.0
-        + COLOR_DOCK_GRIP_SIZE.y
-        + COLOR_DOCK_ITEM_GAP
-        + COLOR_DOCK_DIVIDER_H
-        + COLOR_DOCK_ITEM_GAP
-        + wildcard_block_h
-        + palette_block_h;
-    let swatch_h = COLOR_DOCK_SWATCH_SIZE.y;
-    let avail_swatch_h = (max_frame_h - overhead_h).max(swatch_h);
-    let max_rows = ((avail_swatch_h + COLOR_DOCK_ITEM_GAP) / (swatch_h + COLOR_DOCK_ITEM_GAP))
-        .floor()
-        .max(1.0) as usize;
-    let cols = if swatch_count <= max_rows {
-        1
-    } else {
-        swatch_count.div_ceil(max_rows).clamp(2, 4)
-    };
-    let rows = if swatch_count == 0 {
-        0
-    } else {
-        swatch_count.div_ceil(cols)
-    };
-    let cell_size = if cols == 1 {
-        COLOR_DOCK_SWATCH_SIZE
-    } else {
-        COLOR_DOCK_GRID_CELL_SIZE
-    };
-    let grid_w = if cols == 1 {
-        COLOR_DOCK_SWATCH_SIZE.x
-    } else {
-        cols as f32 * cell_size.x + (cols - 1) as f32 * COLOR_DOCK_ITEM_GAP
-    };
-    let grid_h = if rows == 0 {
-        0.0
-    } else {
-        rows as f32 * cell_size.y + (rows - 1) as f32 * COLOR_DOCK_ITEM_GAP
-    };
-    let inner_w = grid_w
-        .max(COLOR_DOCK_GRIP_SIZE.x)
-        .max(if has_wildcard {
-            COLOR_DOCK_WILDCARD_SIZE.x
-        } else {
-            0.0
-        })
-        .max(if has_palette_btn {
-            COLOR_DOCK_PALETTE_BTN_SIZE
-        } else {
-            0.0
-        });
-    ColorDockLayout {
-        cols,
-        cell_size,
-        inner_w,
-        frame_w: inner_w + COLOR_DOCK_INNER_MARGIN_X * 2.0,
-        frame_h: overhead_h + grid_h,
-    }
-}
-
-fn color_dock_mode(app: &DrawCraftApp) -> Option<ColorDockMode> {
-    // On iPadOS / touch screens, colors live directly in the calm top tool strip (and active-tool
-    // popover) so the left edge of the page stays 100% open for hand rest and Apple Pencil.
-    if app.view.study.touch_ui {
-        return None;
-    }
+fn color_mode(app: &DrawCraftApp) -> Option<ColorMode> {
     if app.view.text_insert_mode || app.view.text_editing {
-        return Some(ColorDockMode::TextInsert);
+        return Some(ColorMode::TextInsert);
     }
     if app.view.shape_insert_mode {
-        return Some(ColorDockMode::Pen(app.session.active_pen_kind()));
+        return Some(ColorMode::Pen(app.session.active_pen_kind()));
     }
     if app.session.active_tool == ToolKind::Select
         && (!app.view.selected_objects.is_empty() || app.view.selected_object.is_some())
@@ -1829,7 +1634,7 @@ fn color_dock_mode(app: &DrawCraftApp) -> Option<ColorDockMode> {
                 selected_object_color(app, *object)
                     .is_some_and(|color| same_rgb(color, first_color))
             });
-            return Some(ColorDockMode::Selection {
+            return Some(ColorMode::Selection {
                 color: first_color,
                 color_is_common,
                 target: PaletteTarget::for_pen(picker_kind),
@@ -1839,7 +1644,7 @@ fn color_dock_mode(app: &DrawCraftApp) -> Option<ColorDockMode> {
         return match selection.first().copied()? {
             crate::SelectedObject::Stroke(id) => {
                 let stroke = app.session.doc.strokes.iter().find(|s| s.id == id)?;
-                Some(ColorDockMode::Selection {
+                Some(ColorMode::Selection {
                     color: stroke.pen.color,
                     color_is_common: true,
                     target: PaletteTarget::for_pen(stroke.pen.kind),
@@ -1848,7 +1653,7 @@ fn color_dock_mode(app: &DrawCraftApp) -> Option<ColorDockMode> {
             }
             crate::SelectedObject::Shape(index) => {
                 let shape = app.session.doc.shapes.get(index)?;
-                Some(ColorDockMode::Selection {
+                Some(ColorMode::Selection {
                     color: shape.color,
                     color_is_common: true,
                     target: PaletteTarget::Ink,
@@ -1858,7 +1663,7 @@ fn color_dock_mode(app: &DrawCraftApp) -> Option<ColorDockMode> {
             crate::SelectedObject::Text(index) => {
                 let item = app.session.doc.texts.get(index)?.as_ref().sanitized();
                 let effective_color = item.effective_color_across(0, item.text.len());
-                Some(ColorDockMode::Selection {
+                Some(ColorMode::Selection {
                     color: effective_color.unwrap_or(item.color),
                     color_is_common: effective_color.is_some(),
                     target: PaletteTarget::Ink,
@@ -1869,27 +1674,25 @@ fn color_dock_mode(app: &DrawCraftApp) -> Option<ColorDockMode> {
         };
     }
     match app.session.active_tool {
-        ToolKind::Pen(kind) => Some(ColorDockMode::Pen(kind)),
-        ToolKind::LaserPointer => Some(ColorDockMode::LaserPointer),
+        ToolKind::Pen(kind) => Some(ColorMode::Pen(kind)),
+        ToolKind::LaserPointer => Some(ColorMode::LaserPointer),
         ToolKind::Eraser | ToolKind::Select => None,
     }
 }
 
-fn palette_dock_spec(app: &DrawCraftApp, mode: &ColorDockMode) -> Option<PaletteDockSpec> {
+fn palette_dock_spec(app: &DrawCraftApp, mode: &ColorMode) -> Option<PaletteDockSpec> {
     match mode {
-        ColorDockMode::Pen(kind) => {
+        ColorMode::Pen(kind) => {
             let pen = app.session.pen(*kind);
             Some(PaletteDockSpec {
                 color: pen.color,
                 color_is_common: true,
                 target: PaletteTarget::for_pen(*kind),
                 picker_kind: *kind,
-                include_contrast_tip: true,
-                picker_tooltip: "Palettes — Switch, duplicate, or create custom color palettes",
                 action: PaletteApplyAction::Pen(*kind),
             })
         }
-        ColorDockMode::Selection {
+        ColorMode::Selection {
             color,
             color_is_common,
             target,
@@ -1899,11 +1702,9 @@ fn palette_dock_spec(app: &DrawCraftApp, mode: &ColorDockMode) -> Option<Palette
             color_is_common: *color_is_common,
             target: *target,
             picker_kind: *picker_kind,
-            include_contrast_tip: false,
-            picker_tooltip: "Palettes — Switch, duplicate, or create custom color palettes",
             action: PaletteApplyAction::Selection,
         }),
-        ColorDockMode::TextInsert => {
+        ColorMode::TextInsert => {
             let (_, range_start, range_end) = draft_text_range(app);
             let snapshot = draft_text_snapshot(app);
             let effective_color = snapshot.effective_color_across(range_start, range_end);
@@ -1912,12 +1713,10 @@ fn palette_dock_spec(app: &DrawCraftApp, mode: &ColorDockMode) -> Option<Palette
                 color_is_common: effective_color.is_some(),
                 target: PaletteTarget::Ink,
                 picker_kind: PenKind::FountainPen,
-                include_contrast_tip: false,
-                picker_tooltip: "Palettes — Switch, duplicate, or create custom color palettes",
                 action: PaletteApplyAction::TextDraft,
             })
         }
-        ColorDockMode::LaserPointer => None,
+        ColorMode::LaserPointer => None,
     }
 }
 
@@ -1941,272 +1740,6 @@ fn apply_palette_dock_color(app: &mut DrawCraftApp, action: PaletteApplyAction, 
     }
 }
 
-fn draw_color_dock_grip(
-    ui: &mut egui::Ui,
-    grip_id: egui::Id,
-    inner_w: f32,
-    is_dragging: bool,
-    t: &Tokens,
-) -> egui::Response {
-    let (grip_slot, _) =
-        ui.allocate_exact_size(Vec2::new(inner_w, COLOR_DOCK_GRIP_SIZE.y), Sense::hover());
-    let grip_rect = egui::Rect::from_center_size(grip_slot.center(), COLOR_DOCK_GRIP_SIZE);
-    let grip_resp = ui.interact(grip_rect, grip_id, Sense::click_and_drag());
-    let active_drag = is_dragging || grip_resp.dragged();
-    let hov_t = crate::motion::hover_factor(
-        ui.ctx(),
-        grip_id.with("hov"),
-        grip_resp.hovered() && !active_drag,
-    );
-    let act_t = crate::motion::hover_factor(ui.ctx(), grip_id.with("act"), active_drag);
-    let pill_fill = crate::motion::lerp_color(
-        crate::motion::lerp_color(Color32::TRANSPARENT, t.border.gamma_multiply(0.45), hov_t),
-        t.accent_soft,
-        act_t,
-    );
-    let icon_color = crate::motion::lerp_color(
-        crate::motion::lerp_color(t.text_muted, t.text, hov_t),
-        t.accent,
-        act_t,
-    );
-    if ui.is_rect_visible(grip_rect) {
-        ui.painter()
-            .rect_filled(grip_rect, CornerRadius::same(7), pill_fill);
-        let icon_rect = egui::Rect::from_center_size(grip_rect.center(), Vec2::splat(16.0));
-        paint_icon(ui.painter(), icon_rect, Icon::GripHorizontal, icon_color);
-    }
-    let grip_resp = if active_drag {
-        grip_resp.on_hover_cursor(egui::CursorIcon::Grabbing)
-    } else {
-        grip_resp.on_hover_cursor(egui::CursorIcon::Grab)
-    };
-    if !active_drag {
-        grip_resp.clone().on_hover_text(
-            "Drag to move colors anywhere\nDouble-click to dock back to the left side",
-        )
-    } else {
-        grip_resp
-    }
-}
-
-fn draw_color_dock_divider(ui: &mut egui::Ui, inner_w: f32, t: &Tokens) {
-    let (rect, _) =
-        ui.allocate_exact_size(Vec2::new(inner_w, COLOR_DOCK_DIVIDER_H), Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let y = rect.center().y;
-        ui.painter().line_segment(
-            [
-                egui::pos2(rect.left() + 4.0, y),
-                egui::pos2(rect.right() - 4.0, y),
-            ],
-            Stroke::new(1.0, t.border.gamma_multiply(0.8)),
-        );
-    }
-}
-
-fn draw_color_dock_swatch_grid(
-    ui: &mut egui::Ui,
-    layout: &ColorDockLayout,
-    count: usize,
-    mut draw_cell: impl FnMut(&mut egui::Ui, usize, Vec2),
-) {
-    if count == 0 {
-        return;
-    }
-    if layout.cols <= 1 {
-        for idx in 0..count {
-            draw_cell(ui, idx, layout.cell_size);
-        }
-        return;
-    }
-    for row_start in (0..count).step_by(layout.cols) {
-        let row_end = (row_start + layout.cols).min(count);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(COLOR_DOCK_ITEM_GAP);
-            for idx in row_start..row_end {
-                draw_cell(ui, idx, layout.cell_size);
-            }
-        });
-    }
-}
-
-fn draw_palette_dock_controls(
-    app: &mut DrawCraftApp,
-    ui: &mut egui::Ui,
-    layout: &ColorDockLayout,
-    spec: &PaletteDockSpec,
-    t: &Tokens,
-) {
-    let theme = app.session.prefs.theme;
-    let (auto_contrast, paper_color) = crate::effective_doc_ink_context(app);
-    let is_highlighter = spec.picker_kind == PenKind::Highlighter;
-    let active_pal = app.session.prefs.active_palette();
-    let active_is_builtin = active_pal.is_some_and(|p| p.built_in);
-    let active_id = active_pal.map_or_else(
-        || drawcraft_doc::BUILTIN_PALETTE_CLASSIC_ID.to_string(),
-        |p| p.id.clone(),
-    );
-    let swatches = app.session.prefs.palette(spec.target).to_vec();
-    let wildcard_color = app.session.prefs.wildcard_color(spec.target);
-    let display_wildcard =
-        paper_color.resolve_ink_color(theme, auto_contrast, wildcard_color, is_highlighter);
-
-    let matches_wildcard = spec.color_is_common && same_rgb(spec.color, wildcard_color);
-    let matches_any_palette =
-        spec.color_is_common && swatches.iter().any(|&s| same_rgb(spec.color, s));
-    let wildcard_selected = matches_wildcard
-        && (app.view.color_dock.selected_wildcard == Some(spec.target) || !matches_any_palette);
-
-    let wildcard_tip = if wildcard_selected {
-        format!(
-            "Custom color ({}) — Independent of palettes\nClick or right-click to change color",
-            wildcard_color.to_hex()
-        )
-    } else {
-        format!(
-            "Custom color ({}) — Independent of palettes\nClick to select · Click again or right-click to pick any color",
-            wildcard_color.to_hex()
-        )
-    };
-    let wildcard_resp = wildcard_dot_sized(
-        ui,
-        Vec2::new(
-            layout.inner_w.max(COLOR_DOCK_WILDCARD_SIZE.x),
-            COLOR_DOCK_WILDCARD_SIZE.y,
-        ),
-        display_wildcard,
-        wildcard_selected,
-        &wildcard_tip,
-        t,
-    );
-    if wildcard_resp.clicked() {
-        if !wildcard_selected {
-            apply_palette_dock_color(app, spec.action, wildcard_color);
-            app.view.color_dock.selected_wildcard = Some(spec.target);
-            if app.view.color_picker.open {
-                match app.view.color_picker.mode {
-                    ColorPopoverMode::Wildcard if app.view.color_picker.target == spec.target => {
-                        app.view.color_picker.sync_from_color(wildcard_color);
-                    }
-                    ColorPopoverMode::EditSwatch { .. }
-                    | ColorPopoverMode::PaletteEditor { .. } => {
-                        crate::color_picker::commit_palette_name_draft(app);
-                        app.view.color_picker.close();
-                    }
-                    _ => {}
-                }
-            }
-        } else if app.view.color_picker.is_wildcard_mode()
-            && app.view.color_picker.target == spec.target
-        {
-            app.view.color_picker.close();
-        } else {
-            app.view.color_picker.open_wildcard(
-                spec.picker_kind,
-                wildcard_color,
-                wildcard_resp.rect,
-            );
-        }
-    }
-    if wildcard_resp.secondary_clicked() {
-        apply_palette_dock_color(app, spec.action, wildcard_color);
-        app.view.color_dock.selected_wildcard = Some(spec.target);
-        app.view
-            .color_picker
-            .open_wildcard(spec.picker_kind, wildcard_color, wildcard_resp.rect);
-    }
-
-    draw_color_dock_divider(ui, layout.inner_w, t);
-
-    draw_color_dock_swatch_grid(ui, layout, swatches.len(), |ui, idx, cell_size| {
-        let Some(&sw_color) = swatches.get(idx) else {
-            return;
-        };
-        let selected = !wildcard_selected && spec.color_is_common && same_rgb(spec.color, sw_color);
-        let display_sw =
-            paper_color.resolve_ink_color(theme, auto_contrast, sw_color, is_highlighter);
-        let right_action = if active_is_builtin {
-            "Right-click to manage or duplicate palette"
-        } else {
-            "Right-click to edit or remove"
-        };
-        let tip = if spec.include_contrast_tip && auto_contrast && !same_rgb(display_sw, sw_color) {
-            format!(
-                "{} (shown as {} in {} theme) — Click to select · {right_action}",
-                sw_color.to_hex(),
-                display_sw.to_hex(),
-                theme.label()
-            )
-        } else if spec.include_contrast_tip {
-            format!("{} — Click to select · {right_action}", sw_color.to_hex())
-        } else {
-            format!("{} — Click to apply · {right_action}", sw_color.to_hex())
-        };
-        let resp = color_dot_sized(ui, cell_size, display_sw, selected, &tip, t);
-        if resp.clicked() {
-            apply_palette_dock_color(app, spec.action, sw_color);
-            app.view.color_dock.selected_wildcard = None;
-            if app.view.color_picker.open && app.view.color_picker.target == spec.target {
-                match &mut app.view.color_picker.mode {
-                    ColorPopoverMode::Wildcard => {
-                        app.view.color_picker.close();
-                    }
-                    ColorPopoverMode::EditSwatch {
-                        preset_id,
-                        slot_index,
-                    } if *preset_id == active_id && !active_is_builtin => {
-                        *slot_index = idx;
-                        app.view.color_picker.sync_from_color(sw_color);
-                    }
-                    ColorPopoverMode::PaletteEditor {
-                        preset_id,
-                        selected_slot,
-                        confirm_delete,
-                    } if *preset_id == active_id && !active_is_builtin => {
-                        *selected_slot = idx;
-                        *confirm_delete = false;
-                        app.view.color_picker.sync_from_color(sw_color);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if resp.secondary_clicked() {
-            if !active_is_builtin {
-                apply_palette_dock_color(app, spec.action, sw_color);
-                app.view.color_dock.selected_wildcard = None;
-                app.view.color_picker.open_edit_swatch(
-                    spec.target,
-                    active_id.clone(),
-                    idx,
-                    sw_color,
-                    resp.rect,
-                );
-            } else {
-                app.view
-                    .color_picker
-                    .open_palettes(spec.picker_kind, spec.color, resp.rect);
-            }
-        }
-    });
-
-    ui.add_space(2.0);
-    let palettes_open =
-        app.view.color_picker.is_palette_mode() && app.view.color_picker.target == spec.target;
-    let picker_resp = icon_button(ui, Icon::Palette, None, palettes_open, true, t)
-        .on_hover_text(spec.picker_tooltip);
-    if picker_resp.clicked() {
-        if palettes_open {
-            crate::color_picker::commit_palette_name_draft(app);
-            app.view.color_picker.close();
-        } else {
-            app.view
-                .color_picker
-                .open_palettes(spec.picker_kind, spec.color, picker_resp.rect);
-        }
-    }
-}
-
 const LASER_COLOR_COUNT: usize = 4;
 
 fn laser_colors() -> [(&'static str, Color); LASER_COLOR_COUNT] {
@@ -2216,23 +1749,6 @@ fn laser_colors() -> [(&'static str, Color); LASER_COLOR_COUNT] {
         ("Cyan laser", Color::from_rgba8(0x38, 0xBD, 0xF8, 255)),
         ("Amber laser", Color::from_rgba8(0xFA, 0xCC, 0x15, 255)),
     ]
-}
-
-fn draw_laser_dock_controls(
-    app: &mut DrawCraftApp,
-    ui: &mut egui::Ui,
-    layout: &ColorDockLayout,
-    t: &Tokens,
-) {
-    let colors = laser_colors();
-    let current_color = app.view.laser_color;
-    draw_color_dock_swatch_grid(ui, layout, colors.len(), |ui, idx, cell_size| {
-        let (tip, color) = colors[idx];
-        let selected = same_rgb(current_color, color);
-        if color_dot_sized(ui, cell_size, color, selected, tip, t).clicked() {
-            app.view.laser_color = color;
-        }
-    });
 }
 
 fn push_selected_stroke_controls(
@@ -2532,10 +2048,11 @@ fn push_selected_text_controls(
     });
 
     let initial_line_spacing = item.line_spacing;
-    flow.push(82.0, move |app, ui, _t| {
+    let line_w = number_field_width(ui, "Line 0.00×", 82.0);
+    flow.push(line_w, move |app, ui, _t| {
         let mut line_spacing = initial_line_spacing;
         let line_resp = ui.add_sized(
-            Vec2::new(82.0, TOOLBAR_ROW_HEIGHT),
+            Vec2::new(line_w, TOOLBAR_ROW_HEIGHT),
             egui::DragValue::new(&mut line_spacing)
                 .range(0.8..=3.0)
                 .speed(0.05)
@@ -2553,10 +2070,11 @@ fn push_selected_text_controls(
     });
 
     let initial_letter_spacing = item.letter_spacing;
-    flow.push(92.0, move |app, ui, _t| {
+    let letter_w = number_field_width(ui, "Letter -00.0 px", 92.0);
+    flow.push(letter_w, move |app, ui, _t| {
         let mut letter_spacing = initial_letter_spacing;
         let letter_resp = ui.add_sized(
-            Vec2::new(92.0, TOOLBAR_ROW_HEIGHT),
+            Vec2::new(letter_w, TOOLBAR_ROW_HEIGHT),
             egui::DragValue::new(&mut letter_spacing)
                 .range(-4.0..=32.0)
                 .speed(0.2)
@@ -3442,7 +2960,7 @@ fn push_pen_quick_bar(
 fn draw_center_zone(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     ui.spacing_mut().item_spacing.x = ZONE_ITEM_SPACING;
     draw_tool_section(app, ui, t);
-    draw_quick_style(app, ui, t);
+    draw_quick_style(app, ui, t, true);
 }
 
 /// Three stroke sizes (thin, medium, thick) offered as dots for each pen kind.
@@ -3469,43 +2987,218 @@ pub(crate) fn nearest_quick_size(kind: PenKind, size: f32) -> usize {
         .unwrap_or(1)
 }
 
-/// Direct access to three colors and three stroke sizes of the active pen.
-fn draw_quick_style(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let ToolKind::Pen(kind) = app.session.active_tool else {
+/// Colors a built-in palette shows in the toolbar; a palette of your own shows all of its colors.
+const QUICK_COLOR_COUNT: usize = 3;
+
+/// The palette the `+` button collects colors in, because the built-in ones are read-only.
+const MY_COLORS: &str = "My Colors";
+
+fn quick_colors(app: &DrawCraftApp, target: PaletteTarget) -> Vec<Color> {
+    let custom = app
+        .session
+        .prefs
+        .active_palette()
+        .is_some_and(|palette| !palette.built_in);
+    let colors = app.session.prefs.palette(target);
+    let count = if custom {
+        colors.len()
+    } else {
+        QUICK_COLOR_COUNT
+    };
+    colors.iter().copied().take(count).collect()
+}
+
+/// Appends a color to your own palette, applies it and opens it for adjusting.
+fn add_quick_color(app: &mut DrawCraftApp, spec: &PaletteDockSpec, anchor: egui::Rect) {
+    let built_in = app
+        .session
+        .prefs
+        .active_palette()
+        .is_none_or(|palette| palette.built_in);
+    if built_in {
+        let existing = app
+            .session
+            .prefs
+            .palette_presets
+            .iter()
+            .find(|palette| !palette.built_in && palette.name == MY_COLORS)
+            .map(|palette| palette.id.clone());
+        let switched = match existing {
+            Some(id) => app
+                .session
+                .execute("palette.selectPreset", &json!({ "id": id })),
+            None => {
+                let ink = quick_colors(app, PaletteTarget::Ink);
+                let highlighter = quick_colors(app, PaletteTarget::Highlighter);
+                app.session.execute(
+                    "palette.savePreset",
+                    &json!({
+                        "name": MY_COLORS,
+                        "ink_colors": ink,
+                        "highlighter_colors": highlighter,
+                    }),
+                )
+            }
+        };
+        if switched.is_err() {
+            return;
+        }
+    }
+
+    let current = app.session.prefs.palette(spec.target);
+    let defaults = match spec.target {
+        PaletteTarget::Ink => drawcraft_doc::UserStudioConfig::default_ink_palette(),
+        PaletteTarget::Highlighter => {
+            drawcraft_doc::UserStudioConfig::default_highlighter_palette()
+        }
+    };
+    let next = defaults
+        .into_iter()
+        .find(|color| !current.iter().any(|&own| same_rgb(own, *color)))
+        .unwrap_or_else(|| app.session.prefs.wildcard_color(spec.target));
+    let Ok(reply) = app.session.execute(
+        "palette.setColor",
+        &json!({ "target": spec.target, "color": next, "apply_to_pen": false }),
+    ) else {
         return;
     };
-    if app.view.text_insert_mode
-        || app.view.text_editing
-        || app.view.shape_insert_mode
-        || app.view.study.tape_mode
-    {
+    apply_palette_dock_color(app, spec.action, next);
+    let index = reply
+        .get("index")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|index| usize::try_from(index).ok());
+    let preset = reply.get("preset_id").and_then(serde_json::Value::as_str);
+    if let (Some(index), Some(preset)) = (index, preset) {
+        app.view.color_picker.open_edit_swatch(
+            spec.target,
+            preset.to_string(),
+            index,
+            next,
+            anchor,
+        );
+    }
+}
+
+/// The colors of the current ink target followed by the `+` button.
+fn draw_palette_colors(
+    app: &mut DrawCraftApp,
+    ui: &mut egui::Ui,
+    cell: Vec2,
+    spec: &PaletteDockSpec,
+    t: &Tokens,
+) {
+    let theme = app.session.prefs.theme;
+    let (auto_contrast, paper_color) = crate::effective_doc_ink_context(app);
+    let is_highlighter = spec.picker_kind == PenKind::Highlighter;
+    let (active_id, active_is_builtin) = app.session.prefs.active_palette().map_or_else(
+        || (drawcraft_doc::BUILTIN_PALETTE_CLASSIC_ID.to_string(), true),
+        |palette| (palette.id.clone(), palette.built_in),
+    );
+
+    for (idx, color) in quick_colors(app, spec.target).into_iter().enumerate() {
+        let selected = spec.color_is_common && same_rgb(spec.color, color);
+        let shown = paper_color.resolve_ink_color(theme, auto_contrast, color, is_highlighter);
+        let tip = if active_is_builtin {
+            format!("Color {} — hold or right-click for palettes", idx + 1)
+        } else {
+            format!("Color {} — hold or right-click to edit", idx + 1)
+        };
+        let resp = color_dot_sized(ui, cell, shown, selected, &tip, t);
+        if resp.clicked() {
+            apply_palette_dock_color(app, spec.action, color);
+        }
+        if resp.secondary_clicked() {
+            if active_is_builtin {
+                app.view
+                    .color_picker
+                    .open_palettes(spec.picker_kind, spec.color, resp.rect);
+            } else {
+                apply_palette_dock_color(app, spec.action, color);
+                app.view.color_picker.open_edit_swatch(
+                    spec.target,
+                    active_id.clone(),
+                    idx,
+                    color,
+                    resp.rect,
+                );
+            }
+        }
+    }
+
+    let full = !active_is_builtin
+        && app.session.prefs.palette(spec.target).len() >= drawcraft_doc::MAX_PALETTE_COLORS;
+    let (rect, resp) = ui.allocate_exact_size(cell, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hover_t =
+            crate::motion::hover_factor(ui.ctx(), resp.id.with("hov"), resp.hovered() && !full);
+        let ink = if full {
+            t.text_muted.gamma_multiply(0.4)
+        } else {
+            crate::motion::lerp_color(t.text_muted, t.text, hover_t)
+        };
+        let painter = ui.painter();
+        let center = rect.center();
+        painter.circle_stroke(center, 8.0, Stroke::new(1.2, ink));
+        for arm in [Vec2::new(4.0, 0.0), Vec2::new(0.0, 4.0)] {
+            painter.line_segment([center - arm, center + arm], Stroke::new(1.3, ink));
+        }
+    }
+    let tip = if full {
+        "This palette is full"
+    } else {
+        "Add a color"
+    };
+    if resp.on_hover_text(tip).clicked() && !full {
+        add_quick_color(app, spec, rect);
+    }
+}
+
+fn draw_laser_colors(app: &mut DrawCraftApp, ui: &mut egui::Ui, cell: Vec2, t: &Tokens) {
+    for (tip, color) in laser_colors() {
+        let selected = same_rgb(app.view.laser_color, color);
+        if color_dot_sized(ui, cell, color, selected, tip, t).clicked() {
+            app.view.laser_color = color;
+        }
+    }
+}
+
+/// The pen whose stroke sizes the toolbar offers, if it offers any.
+fn quick_size_pen(app: &DrawCraftApp) -> Option<PenKind> {
+    if app.view.text_insert_mode || app.view.text_editing || app.view.shape_insert_mode {
+        return None;
+    }
+    match app.session.active_tool {
+        ToolKind::Pen(kind) => Some(kind),
+        _ => None,
+    }
+}
+
+/// Colors for whatever is being colored (pen, text, selection, laser) and, for pens, three sizes.
+fn draw_quick_style(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens, leading_divider: bool) {
+    if app.view.study.tape_mode {
         return;
     }
-    hairline_divider(ui, t);
+    let Some(mode) = color_mode(app) else {
+        return;
+    };
+    if leading_divider {
+        hairline_divider(ui, t);
+    }
     let ctx = ui.ctx().clone();
     let cell = Vec2::new(
         crate::icons::min_target(&ctx, 22.0),
         crate::icons::min_target(&ctx, TOOLBAR_ROW_HEIGHT),
     );
-    let palette = if kind == PenKind::Highlighter {
-        app.session.prefs.highlighter_palette.clone()
-    } else {
-        app.session.prefs.ink_palette.clone()
-    };
-    let active = app.session.active_pen();
-    let (active_color, active_size) = (active.color, active.size);
-    for (i, color) in palette.iter().take(3).enumerate() {
-        let selected = (color.r - active_color.r).abs() < 0.004
-            && (color.g - active_color.g).abs() < 0.004
-            && (color.b - active_color.b).abs() < 0.004;
-        if color_dot_sized(ui, cell, *color, selected, &format!("Color {}", i + 1), t).clicked() {
-            let _ = app
-                .session
-                .execute("pen.setSettings", &json!({ "kind": kind, "color": color }));
-        }
+    match palette_dock_spec(app, &mode) {
+        Some(spec) => draw_palette_colors(app, ui, cell, &spec, t),
+        None => draw_laser_colors(app, ui, cell, t),
     }
+
+    let Some(kind) = quick_size_pen(app) else {
+        return;
+    };
     hairline_divider(ui, t);
-    let current = nearest_quick_size(kind, active_size);
+    let current = nearest_quick_size(kind, app.session.active_pen().size);
     for (i, size) in quick_sizes(kind).into_iter().enumerate() {
         let (rect, resp) = ui.allocate_exact_size(cell, Sense::click());
         if ui.is_rect_visible(rect) {
@@ -3797,6 +3490,15 @@ pub(crate) fn apply_draft_text_color(app: &mut DrawCraftApp, color: Color) {
     );
 }
 
+/// Width a number field needs for `widest`, its longest text, so the bar reserves all of it.
+fn number_field_width(ui: &egui::Ui, widest: &str, min_w: f32) -> f32 {
+    let font = ui.style().drag_value_text_style.resolve(ui.style());
+    let text = ui
+        .painter()
+        .layout_no_wrap(widest.to_string(), font, Color32::WHITE);
+    min_w.max((text.size().x + ui.spacing().button_padding.x * 2.0).ceil())
+}
+
 fn push_text_insert_controls(
     app: &DrawCraftApp,
     ui: &egui::Ui,
@@ -3874,10 +3576,11 @@ fn push_text_insert_controls(
         },
     );
 
-    flow.push(82.0, |app, ui, _t| {
+    let line_w = number_field_width(ui, "Line 0.00×", 82.0);
+    flow.push(line_w, move |app, ui, _t| {
         let line_resp = ui
             .add_sized(
-                Vec2::new(82.0, TOOLBAR_ROW_HEIGHT),
+                Vec2::new(line_w, TOOLBAR_ROW_HEIGHT),
                 egui::DragValue::new(&mut app.view.text_line_spacing_draft)
                     .range(0.8..=3.0)
                     .speed(0.05)
@@ -3891,10 +3594,11 @@ fn push_text_insert_controls(
         }
     });
 
-    flow.push(92.0, |app, ui, _t| {
+    let letter_w = number_field_width(ui, "Letter -00.0 px", 92.0);
+    flow.push(letter_w, move |app, ui, _t| {
         let letter_resp = ui
             .add_sized(
-                Vec2::new(92.0, TOOLBAR_ROW_HEIGHT),
+                Vec2::new(letter_w, TOOLBAR_ROW_HEIGHT),
                 egui::DragValue::new(&mut app.view.text_letter_spacing_draft)
                     .range(-4.0..=32.0)
                     .speed(0.2)
@@ -4220,8 +3924,7 @@ pub(crate) fn show_context_tray_in_rect(
     header_rect: egui::Rect,
     workspace_rect: egui::Rect,
 ) {
-    let top_tray_rect = show_top_context_tray_in_rect(app, ui, header_rect, workspace_rect);
-    show_color_dock_in_rect(app, ui, header_rect, workspace_rect, top_tray_rect);
+    show_top_context_tray_in_rect(app, ui, header_rect, workspace_rect);
 }
 
 fn show_top_context_tray_in_rect(
@@ -4252,6 +3955,7 @@ fn show_top_context_tray_in_rect(
     let max_content_w = (max_frame_w - CONTEXT_TRAY_INNER_MARGIN_X * 2.0).max(120.0);
 
     let mut flow = DockFlow::new(max_content_w);
+    flow.min_entry_w = crate::icons::min_target(ui.ctx(), 0.0);
     push_context_controls(app, ui, &mut flow, &t, &display_mode);
     if flow.entries.is_empty() {
         return None;
@@ -4344,256 +4048,14 @@ fn show_top_context_tray_in_rect(
                                     }
                                     (entry.draw)(app, &mut row_ui, &t);
                                 }
+                                // The card always covers what was really drawn.
+                                ui.expand_to_include_rect(row_ui.min_rect());
                             }
                         });
                     });
                 });
         });
     Some(area_resp.response.rect)
-}
-
-fn show_color_dock_in_rect(
-    app: &mut DrawCraftApp,
-    ui: &mut egui::Ui,
-    header_rect: egui::Rect,
-    workspace_rect: egui::Rect,
-    top_tray_rect: Option<egui::Rect>,
-) {
-    let mode = color_dock_mode(app);
-    let dock_open = mode.is_some();
-    let area_id = ui.make_persistent_id("drawcraft_color_dock");
-    let grip_id = area_id.with("grip");
-    let dt = crate::motion::sanitize_dt(ui.ctx().input(|i| i.stable_dt));
-    let (reveal, display_mode, animating) = app.view.color_dock.transition.advance(mode, dt);
-    if animating {
-        ui.ctx().request_repaint();
-    }
-    let Some(display_mode) = display_mode else {
-        app.view.color_dock.clear_ephemeral();
-        return;
-    };
-    if reveal <= 0.001 {
-        app.view.color_dock.clear_ephemeral();
-        return;
-    }
-
-    let palette_spec = palette_dock_spec(app, &display_mode);
-    let (swatch_count, has_wildcard, has_palette_btn) = match &palette_spec {
-        Some(spec) => (app.session.prefs.palette(spec.target).len(), true, true),
-        None => (LASER_COLOR_COUNT, false, false),
-    };
-
-    let t = Tokens::for_theme(app.session.prefs.theme);
-    let viewport = ui.ctx().content_rect();
-    let bounds = tray_workspace_bounds(viewport, header_rect, workspace_rect);
-    let max_frame_h = (bounds.height() - COLOR_DOCK_OUTER_MARGIN * 2.0).max(96.0);
-    let layout = plan_color_dock_layout(swatch_count, has_wildcard, has_palette_btn, max_frame_h);
-
-    let bounds_min = egui::pos2(
-        bounds.left() + COLOR_DOCK_OUTER_MARGIN,
-        bounds.top().max(header_rect.bottom()).max(viewport.top()) + 5.0,
-    );
-    let bounds_max = egui::pos2(
-        (bounds.right() - COLOR_DOCK_OUTER_MARGIN - layout.frame_w).max(bounds_min.x),
-        (bounds.bottom() - COLOR_DOCK_OUTER_MARGIN - layout.frame_h).max(bounds_min.y),
-    );
-
-    let safe_top_y = top_tray_rect.map_or(bounds_min.y, |r| (r.bottom() + 8.0).max(bounds_min.y));
-    let centered_y = bounds.center().y - layout.frame_h * 0.5;
-    let default_y = if bounds_max.y >= safe_top_y {
-        centered_y.clamp(safe_top_y, bounds_max.y)
-    } else {
-        centered_y.clamp(bounds_min.y, bounds_max.y)
-    };
-    let default_pos = egui::pos2(bounds_min.x, default_y);
-
-    let prev_visual = app.view.color_dock.visual_pos;
-    if app.view.color_dock.is_dragging && dock_open {
-        let (down, ptr_pos) = ui
-            .ctx()
-            .input(|i| (i.pointer.primary_down(), i.pointer.interact_pos()));
-        if down
-            && let Some(ptr) = ptr_pos
-            && ptr.x.is_finite()
-            && ptr.y.is_finite()
-            && let Some(offset) = app.view.color_dock.drag_grab_offset
-        {
-            app.view.color_dock.custom_pos = Some(ColorDockState::clamp_pos(
-                ptr + offset,
-                bounds_min,
-                bounds_max,
-            ));
-        }
-    }
-
-    let target_pos = ColorDockState::clamp_pos(
-        app.view.color_dock.custom_pos.unwrap_or(default_pos),
-        bounds_min,
-        bounds_max,
-    );
-    let next_visual = match prev_visual {
-        None => target_pos,
-        Some(cur) => {
-            let cur_clamped = ColorDockState::clamp_pos(cur, bounds_min, bounds_max);
-            let delta = target_pos - cur_clamped;
-            if delta.length_sq() <= 0.10 || dt <= 0.0 {
-                target_pos
-            } else {
-                let rate = if app.view.color_dock.is_dragging {
-                    COLOR_DOCK_DRAG_SMOOTH_RATE
-                } else {
-                    COLOR_DOCK_GLIDE_SMOOTH_RATE
-                };
-                let alpha = (1.0 - (-rate * dt).exp()).clamp(0.0, 1.0);
-                ColorDockState::clamp_pos(cur_clamped + delta * alpha, bounds_min, bounds_max)
-            }
-        }
-    };
-    app.view.color_dock.visual_pos = Some(next_visual);
-    if (target_pos - next_visual).length_sq() > 0.10 {
-        ui.ctx().request_repaint();
-    }
-    if let Some(prev) = prev_visual {
-        let moved = next_visual - prev;
-        if moved.length_sq() > 0.001
-            && app.view.color_picker.open
-            && app.view.color_dock.last_rect.is_positive()
-            && app
-                .view
-                .color_dock
-                .last_rect
-                .intersects(app.view.color_picker.anchor_rect.expand(4.0))
-        {
-            app.view.color_picker.anchor_rect = app.view.color_picker.anchor_rect.translate(moved);
-        }
-    }
-
-    let settle_x = if app.view.color_dock.custom_pos.is_none() {
-        -(1.0 - reveal) * COLOR_DOCK_SETTLE_OFFSET_X
-    } else {
-        0.0
-    };
-    let render_pos = egui::pos2(next_visual.x + settle_x, next_visual.y);
-
-    let drag_lift = crate::motion::hover_factor(
-        ui.ctx(),
-        area_id.with("drag_lift"),
-        app.view.color_dock.is_dragging,
-    );
-    let border_c = crate::motion::lerp_color(t.border, t.accent.gamma_multiply(0.75), drag_lift);
-    let shadow_alpha_base = if t.is_dark { 96.0_f32 } else { 28.0_f32 };
-    let shadow_alpha_drag = if t.is_dark { 142.0_f32 } else { 48.0_f32 };
-    let shadow = egui::Shadow {
-        offset: [
-            0,
-            crate::motion::lerp_f32(4.0, 9.0, drag_lift).round() as i8,
-        ],
-        blur: crate::motion::lerp_f32(14.0, 22.0, drag_lift).round() as u8,
-        spread: 0,
-        color: Color32::from_black_alpha(
-            crate::motion::lerp_f32(shadow_alpha_base, shadow_alpha_drag, drag_lift).round() as u8,
-        ),
-    };
-
-    let area_resp = egui::Area::new(area_id)
-        .order(egui::Order::Middle)
-        .fixed_pos(render_pos)
-        .constrain_to(viewport.shrink(4.0))
-        .interactable(dock_open)
-        .fade_in(false)
-        .show(ui.ctx(), |ui| {
-            ui.multiply_opacity(reveal);
-            let frame_resp = egui::Frame::new()
-                .fill(t.panel_bg)
-                .stroke(Stroke::new(1.0, border_c))
-                .corner_radius(CornerRadius::same(14))
-                .shadow(shadow)
-                .inner_margin(egui::Margin::symmetric(
-                    COLOR_DOCK_INNER_MARGIN_X as i8,
-                    COLOR_DOCK_INNER_MARGIN_Y as i8,
-                ))
-                .show(ui, |ui| {
-                    ui.add_enabled_ui(dock_open, |ui| {
-                        ui.vertical_centered(|ui| {
-                            ui.set_width(layout.inner_w);
-                            ui.spacing_mut().item_spacing = Vec2::splat(COLOR_DOCK_ITEM_GAP);
-                            let grip_resp = draw_color_dock_grip(
-                                ui,
-                                grip_id,
-                                layout.inner_w,
-                                app.view.color_dock.is_dragging,
-                                &t,
-                            );
-                            draw_color_dock_divider(ui, layout.inner_w, &t);
-                            if let Some(spec) = palette_spec.as_ref() {
-                                draw_palette_dock_controls(app, ui, &layout, spec, &t);
-                            } else {
-                                draw_laser_dock_controls(app, ui, &layout, &t);
-                            }
-                            grip_resp
-                        })
-                        .inner
-                    })
-                    .inner
-                });
-            frame_resp.inner
-        });
-
-    app.view.color_dock.last_rect = area_resp.response.rect;
-    let grip_resp = area_resp.inner;
-
-    if grip_resp.double_clicked() && dock_open {
-        app.view.color_dock.custom_pos = None;
-        app.view.color_dock.is_dragging = false;
-        app.view.color_dock.drag_grab_offset = None;
-        ui.ctx().request_repaint();
-    } else if grip_resp.dragged() && dock_open {
-        app.view.color_dock.is_dragging = true;
-        if app.view.color_dock.drag_grab_offset.is_none() {
-            let origin = ui
-                .ctx()
-                .input(|i| i.pointer.press_origin())
-                .or_else(|| grip_resp.interact_pointer_pos())
-                .or_else(|| ui.ctx().pointer_interact_pos());
-            if let Some(p) = origin
-                && p.x.is_finite()
-                && p.y.is_finite()
-            {
-                app.view.color_dock.drag_grab_offset = Some(next_visual - p);
-            }
-        }
-        if let Some(ptr) = grip_resp
-            .interact_pointer_pos()
-            .or_else(|| ui.ctx().pointer_interact_pos())
-            .filter(|p| p.x.is_finite() && p.y.is_finite())
-        {
-            let offset = *app
-                .view
-                .color_dock
-                .drag_grab_offset
-                .get_or_insert(next_visual - ptr);
-            let clamped = ColorDockState::clamp_pos(ptr + offset, bounds_min, bounds_max);
-            app.view.color_dock.custom_pos = Some(clamped);
-            if dt <= 0.0 {
-                app.view.color_dock.visual_pos = Some(clamped);
-            }
-        }
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        ui.ctx().request_repaint();
-    } else if grip_resp.is_pointer_button_down_on() && dock_open {
-        app.view.color_dock.is_dragging = false;
-        if app.view.color_dock.drag_grab_offset.is_none()
-            && let Some(ptr) = grip_resp
-                .interact_pointer_pos()
-                .or_else(|| ui.ctx().pointer_interact_pos())
-                .filter(|p| p.x.is_finite() && p.y.is_finite())
-        {
-            app.view.color_dock.drag_grab_offset = Some(next_visual - ptr);
-        }
-    } else {
-        app.view.color_dock.is_dragging = false;
-        app.view.color_dock.drag_grab_offset = None;
-    }
 }
 
 fn show_context_tray(app: &mut DrawCraftApp, ui: &mut egui::Ui, header_rect: egui::Rect) {
@@ -4621,7 +4083,7 @@ pub(crate) fn show_inner(app: &mut DrawCraftApp, ui: &mut egui::Ui) -> egui::Rec
         .show(ui, |ui| {
             let avail_w = ui.available_width();
             let left_w = measure_left_zone(ui, &app.session.doc.title);
-            let center_w = measure_center_zone(ui);
+            let center_w = measure_center_zone(app, ui);
             let right_w = measure_right_zone(ui);
             let min_gap = 8.0_f32;
             let row_h = crate::icons::min_target(ui.ctx(), TOOLBAR_ROW_HEIGHT);
@@ -4668,19 +4130,23 @@ pub(crate) fn show_inner(app: &mut DrawCraftApp, ui: &mut egui::Ui) -> egui::Rec
                         });
                     });
             } else {
-                // Too narrow for one row (iPad portrait, split view): wrap onto a second row so no
-                // tool is ever cut off. The width estimate above follows the real touch button size.
-                crate::theme::studio_wrapped_row(
-                    ui,
-                    Vec2::new(ZONE_ITEM_SPACING, 6.0),
-                    row_h,
-                    |ui| {
+                // Too narrow for one row (iPad portrait, split view): tools on the first row,
+                // ink style and page controls on the second, so no group is split. Each row
+                // still wraps by itself, so nothing is ever cut off.
+                let spacing = Vec2::new(ZONE_ITEM_SPACING, 6.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = spacing.y;
+                    crate::theme::studio_wrapped_row(ui, spacing, row_h, |ui| {
                         ui.set_min_height(row_h);
-                        draw_center_zone(app, ui, &t);
+                        draw_tool_section(app, ui, &t);
+                    });
+                    crate::theme::studio_wrapped_row(ui, spacing, row_h, |ui| {
+                        ui.set_min_height(row_h);
+                        draw_quick_style(app, ui, &t, false);
                         hairline_divider(ui, &t);
                         draw_right_zone(app, ui, &t);
-                    },
-                );
+                    });
+                });
             }
         })
         .response;
@@ -6202,447 +5668,40 @@ mod tests {
     }
 
     #[test]
-    fn floating_color_dock_opens_on_left_edge_for_color_tools_and_hides_for_non_color_tools() {
+    fn plus_button_collects_colors_in_an_own_palette_and_applies_them() {
         let mut app = DrawCraftApp::default();
         crate::open_notebook_in_editor(&mut app, 0);
-        app.view.study.tool_popover_open = true;
-        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
-        app.view.pages_sidebar_open = false;
-        app.view.inspector_open = false;
-
-        let ctx = egui::Context::default();
-        let viewport = Vec2::new(1280.0, 800.0);
-        let mut time = 0.0_f64;
-        for _ in 0..4 {
-            time += 0.08;
-            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
-        }
-
-        // 1. Pen mode: top tray keeps thickness dots; color dock opens vertically on left edge.
-        let t = Tokens::for_theme(app.session.prefs.theme);
-        let (shapes, _) =
-            step_editor_frame(&ctx, &mut app, viewport, time + 0.08, 0.08, Vec::new());
-        time += 0.08;
-        let top_tray =
-            find_tray_frame_rect(&shapes, t.panel_bg, crate::chrome::NAV_BAR_HEIGHT + 40.0)
-                .expect("pen top tray");
-        assert!(
-            top_tray.width() <= 220.0 && top_tray.height() <= 44.0,
-            "pen top tray should only hold thickness dots + horizontal slider (no swatches), got {top_tray:?}"
-        );
-        let dock_rect = app.view.color_dock.last_rect;
-        assert!(dock_rect.is_positive(), "pen mode must show color dock");
-        assert!(
-            dock_rect.height() > dock_rect.width() && dock_rect.width() <= 48.0,
-            "color dock should be a slim vertical capsule, got {dock_rect:?}"
-        );
-        assert!(
-            (dock_rect.left() - COLOR_DOCK_OUTER_MARGIN).abs() <= 2.0,
-            "color dock must open on the left edge of canvas, got {dock_rect:?}"
-        );
-        assert!(
-            dock_rect.top() > top_tray.bottom(),
-            "color dock must sit cleanly below top tray"
+        let _ = app.session.execute("palette.reset", &json!({}));
+        assert_eq!(
+            quick_colors(&app, PaletteTarget::Ink).len(),
+            QUICK_COLOR_COUNT
         );
 
-        // 2. Opening Pages sidebar on the left glides the docked color bar inward so it stays visible.
-        app.view.pages_sidebar_open = true;
-        for _ in 0..12 {
-            time += 0.05;
-            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new());
-        }
-        let shifted_dock = app.view.color_dock.last_rect;
-        let canvas_left = crate::pages_sidebar::DEFAULT_SIDEBAR_WIDTH;
-        assert!(
-            shifted_dock.left() >= canvas_left + COLOR_DOCK_OUTER_MARGIN - 2.0,
-            "color dock {shifted_dock:?} must stay clear of left pages sidebar ({canvas_left})"
-        );
-        app.view.pages_sidebar_open = false;
-        for _ in 0..12 {
-            time += 0.05;
-            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new());
+        for added in 1..=2 {
+            let mode = color_mode(&app).expect("a pen is active");
+            let spec = palette_dock_spec(&app, &mode).expect("pens have a palette");
+            add_quick_color(&mut app, &spec, egui::Rect::NOTHING);
+
+            let colors = quick_colors(&app, PaletteTarget::Ink);
+            assert_eq!(colors.len(), QUICK_COLOR_COUNT + added);
+            let newest = colors[colors.len() - 1];
+            assert!(same_rgb(app.session.active_pen().color, newest));
+            assert!(app.view.color_picker.open, "the new color can be adjusted");
         }
 
-        // 3. Eraser has no colors -> color dock fades out and disappears.
-        app.session
-            .execute("tool.select", &json!({ "tool": "Eraser" }))
-            .unwrap();
-        for _ in 0..6 {
-            time += 0.08;
-            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
-        }
-        assert!(
-            !app.view.color_dock.last_rect.is_positive(),
-            "eraser must hide color dock"
-        );
-
-        // 4. Select empty and Image selection have no colors -> hidden.
-        crate::activate_select_tool(&mut app);
-        for _ in 0..4 {
-            time += 0.08;
-            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
-        }
-        assert!(!app.view.color_dock.last_rect.is_positive());
-
-        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([0x28, 0x66, 0xE8, 0xFF]));
-        let mut png_bytes = Vec::new();
-        image::DynamicImage::ImageRgba8(img)
-            .write_to(
-                &mut std::io::Cursor::new(&mut png_bytes),
-                image::ImageFormat::Png,
-            )
-            .unwrap();
-        app.session
-            .execute(
-                "image.insert",
-                &json!({
-                    "x": 100.0,
-                    "y": 100.0,
-                    "w": 80.0,
-                    "h": 80.0,
-                    "base64_bytes": base64_encode_for_test(&png_bytes),
-                }),
-            )
-            .unwrap();
-        app.view.selected_object = Some(crate::SelectedObject::Image(0));
-        app.view.selected_objects = vec![crate::SelectedObject::Image(0)];
-        for _ in 0..4 {
-            time += 0.08;
-            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
-        }
-        assert!(
-            !app.view.color_dock.last_rect.is_positive(),
-            "image-only selection must hide color dock"
-        );
-
-        // 5. LaserPointer has 4 laser colors -> dock shows on the left side cleanly.
-        app.view.clear_selection();
-        app.session
-            .execute("tool.select", &json!({ "tool": "LaserPointer" }))
-            .unwrap();
-        for _ in 0..4 {
-            time += 0.08;
-            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
-        }
-        assert!(
-            app.view.color_dock.last_rect.is_positive(),
-            "laser pointer must show laser colors in floating color dock"
-        );
-    }
-
-    fn base64_encode_for_test(bytes: &[u8]) -> String {
-        const TABLE: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = String::new();
-        for chunk in bytes.chunks(3) {
-            let b0 = u32::from(chunk[0]);
-            let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
-            let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
-            let n = (b0 << 16) | (b1 << 8) | b2;
-            out.push(TABLE[((n >> 18) & 63) as usize] as char);
-            out.push(TABLE[((n >> 12) & 63) as usize] as char);
-            out.push(if chunk.len() > 1 {
-                TABLE[((n >> 6) & 63) as usize] as char
-            } else {
-                '='
-            });
-            out.push(if chunk.len() > 2 {
-                TABLE[(n & 63) as usize] as char
-            } else {
-                '='
-            });
-        }
-        out
+        let own = app.session.prefs.active_palette().expect("a palette");
+        assert!(!own.built_in);
+        assert_eq!(own.name, MY_COLORS);
     }
 
     #[test]
-    fn floating_color_dock_drags_smoothly_via_tip_grip_preserves_pos_and_double_click_redocks() {
-        let mut app = DrawCraftApp::default();
-        crate::open_notebook_in_editor(&mut app, 0);
-        app.view.study.tool_popover_open = true;
-        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
-        app.view.pages_sidebar_open = true;
-        app.view.inspector_open = false;
-
-        let ctx = egui::Context::default();
-        let viewport = Vec2::new(1280.0, 800.0);
-        let mut time = 0.0_f64;
-        for _ in 0..4 {
-            time += 0.08;
-            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
-        }
-
-        let initial_rect = app.view.color_dock.last_rect;
-        assert!(initial_rect.is_positive());
-        let grip_pos = egui::pos2(
-            initial_rect.center().x,
-            initial_rect.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
-        );
-
-        // Hover grip -> Grab cursor.
-        time += 0.03;
-        let (_, hover_cursor) = step_editor_frame(
-            &ctx,
-            &mut app,
-            viewport,
-            time,
-            0.03,
-            vec![egui::Event::PointerMoved(grip_pos)],
-        );
-        assert_eq!(hover_cursor, egui::CursorIcon::Grab);
-
-        // Press and drag grip to right-center of canvas (~450px right, ~60px up).
-        time += 0.03;
-        let _ = step_editor_frame(
-            &ctx,
-            &mut app,
-            viewport,
-            time,
-            0.03,
-            vec![
-                egui::Event::PointerMoved(grip_pos),
-                egui::Event::PointerButton {
-                    pos: grip_pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-
-        let drag_target = egui::pos2(grip_pos.x + 450.0, grip_pos.y - 60.0);
-        time += 0.02;
-        let (_, drag_cursor) = step_editor_frame(
-            &ctx,
-            &mut app,
-            viewport,
-            time,
-            0.02,
-            vec![egui::Event::PointerMoved(drag_target)],
-        );
-        assert_eq!(drag_cursor, egui::CursorIcon::Grabbing);
-
-        // Smooth glide across intermediate frames (not teleporting in one frame, then settling cleanly).
-        time += 0.016;
-        let _ = step_editor_frame(
-            &ctx,
-            &mut app,
-            viewport,
-            time,
-            0.016,
-            vec![egui::Event::PointerMoved(drag_target)],
-        );
-        let mid_rect = app.view.color_dock.last_rect;
-        assert!(
-            mid_rect.left() > initial_rect.left() + 20.0
-                && mid_rect.left() < initial_rect.left() + 445.0,
-            "expected smooth intermediate drag glide between {initial_rect:?} and target, got {mid_rect:?}"
-        );
-
-        // Release and settle smoothly.
-        time += 0.02;
-        let _ = step_editor_frame(
-            &ctx,
-            &mut app,
-            viewport,
-            time,
-            0.02,
-            vec![
-                egui::Event::PointerMoved(drag_target),
-                egui::Event::PointerButton {
-                    pos: drag_target,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-        for _ in 0..15 {
-            time += 0.025;
-            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.025, Vec::new());
-        }
-        let settled_rect = app.view.color_dock.last_rect;
-        assert!(
-            (settled_rect.left() - (initial_rect.left() + 450.0)).abs() <= 4.0,
-            "expected settled dock near dragged target, got {settled_rect:?} from {initial_rect:?}"
-        );
-        assert!(
-            app.session.doc.strokes.is_empty(),
-            "dragging the color dock must never draw strokes on canvas"
-        );
-
-        // Click a swatch inside the moved dock -> changes pen color without drawing on canvas.
-        let initial_pen_color = app.session.pen(PenKind::FountainPen).color;
-        let fourth_swatch_pos = egui::pos2(
-            settled_rect.center().x,
-            settled_rect.top()
-                + COLOR_DOCK_INNER_MARGIN_Y
-                + COLOR_DOCK_GRIP_SIZE.y
-                + COLOR_DOCK_DIVIDER_H * 2.0
-                + COLOR_DOCK_WILDCARD_SIZE.y
-                + COLOR_DOCK_ITEM_GAP * 7.0
-                + COLOR_DOCK_SWATCH_SIZE.y * 3.5,
-        );
-        for pressed in [true, false] {
-            time += 0.025;
-            let _ = step_editor_frame(
-                &ctx,
-                &mut app,
-                viewport,
-                time,
-                0.025,
-                vec![
-                    egui::Event::PointerMoved(fourth_swatch_pos),
-                    egui::Event::PointerButton {
-                        pos: fourth_swatch_pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
-        assert_ne!(
-            app.session.pen(PenKind::FountainPen).color,
-            initial_pen_color,
-            "clicking swatch inside moved dock must change pen color"
-        );
-        assert!(app.session.doc.strokes.is_empty());
-
-        // Switch to Eraser (hides dock) and back to FountainPen -> keeps user's dragged position!
-        app.session
-            .execute("tool.select", &json!({ "tool": "Eraser" }))
-            .unwrap();
-        for _ in 0..6 {
-            time += 0.08;
-            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
-        }
-        app.session
-            .execute("tool.select", &json!({ "tool": "FountainPen" }))
-            .unwrap();
-        for _ in 0..6 {
-            time += 0.08;
-            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
-        }
-        assert!(
-            (app.view.color_dock.last_rect.left() - settled_rect.left()).abs() <= 2.0,
-            "switching tools within the same session must preserve dragged color dock position"
-        );
-
-        // Double-click grip handle -> smoothly glides back to the left edge!
-        let moved_grip_pos = egui::pos2(
-            settled_rect.center().x,
-            settled_rect.top() + COLOR_DOCK_INNER_MARGIN_Y + COLOR_DOCK_GRIP_SIZE.y * 0.5,
-        );
-        for pressed in [true, false, true, false] {
-            time += 0.03;
-            let _ = step_editor_frame(
-                &ctx,
-                &mut app,
-                viewport,
-                time,
-                0.03,
-                vec![
-                    egui::Event::PointerMoved(moved_grip_pos),
-                    egui::Event::PointerButton {
-                        pos: moved_grip_pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
-        assert!(
-            app.view.color_dock.custom_pos.is_none(),
-            "double-clicking grip handle must reset custom_pos back to side docking"
-        );
-        for _ in 0..20 {
-            time += 0.03;
-            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.03, Vec::new());
-        }
-        let redocked_rect = app.view.color_dock.last_rect;
-        assert!(
-            (redocked_rect.left() - initial_rect.left()).abs() <= 2.0,
-            "expected dock to glide back to initial left edge {initial_rect:?}, got {redocked_rect:?}"
-        );
-    }
-
-    #[test]
-    fn color_picker_opened_from_left_color_dock_positions_to_its_right_without_overlapping() {
-        let mut app = DrawCraftApp::default();
-        crate::open_notebook_in_editor(&mut app, 0);
-        app.view.study.tool_popover_open = true;
-        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
-
-        let ctx = egui::Context::default();
-        let viewport = Vec2::new(1280.0, 800.0);
-        let mut time = 0.0_f64;
-        for _ in 0..4 {
-            time += 0.08;
-            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
-        }
-
-        let dock_rect = app.view.color_dock.last_rect;
-        let palette_btn_pos = egui::pos2(
-            dock_rect.center().x,
-            dock_rect.bottom() - COLOR_DOCK_INNER_MARGIN_Y - COLOR_DOCK_PALETTE_BTN_SIZE * 0.5,
-        );
-        for pressed in [true, false] {
-            time += 0.04;
-            let _ = step_editor_frame(
-                &ctx,
-                &mut app,
-                viewport,
-                time,
-                0.04,
-                vec![
-                    egui::Event::PointerMoved(palette_btn_pos),
-                    egui::Event::PointerButton {
-                        pos: palette_btn_pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
-        assert!(app.view.color_picker.open);
-
-        // Let the popover Area initialize and finish its fade-in animation.
-        let mut shapes = Vec::new();
-        for _ in 0..6 {
-            time += 0.05;
-            shapes = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new()).0;
-        }
-        let t = Tokens::for_theme(app.session.prefs.theme);
-        let mut picker_rect = None;
-        fn find_picker(shape: &egui::Shape, fill: Color32, out: &mut Option<egui::Rect>) {
-            match shape {
-                egui::Shape::Rect(rs)
-                    if rs.fill == fill
-                        && rs.corner_radius == CornerRadius::same(10)
-                        && rs.rect.width() >= 280.0
-                        && rs.rect.height() >= 200.0 =>
-                {
-                    *out = Some(rs.rect);
-                }
-                egui::Shape::Vec(items) => {
-                    for s in items {
-                        find_picker(s, fill, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for c in &shapes {
-            find_picker(&c.shape, t.field_bg, &mut picker_rect);
-        }
-        let picker = picker_rect.expect("color picker popover rect");
-        assert!(
-            picker.left() >= dock_rect.right(),
-            "color picker {picker:?} should open cleanly to the right of left-docked color bar {dock_rect:?}"
-        );
+    fn controls_in_the_text_bar_are_at_least_a_touch_target_wide() {
+        let mut flow = DockFlow::new(600.0);
+        flow.min_entry_w = 44.0;
+        flow.push(28.0, |_, _, _| {});
+        flow.push(92.0, |_, _, _| {});
+        let widths: Vec<f32> = flow.entries.iter().map(|entry| entry.width).collect();
+        assert_eq!(widths, [44.0, 92.0]);
     }
 
     #[test]
@@ -6738,175 +5797,6 @@ mod tests {
             (placed_cx - page_cx).abs() > 100.0 && (placed_cy - page_cy).abs() > 100.0,
             "sticker should not be placed at geometric page center ({page_cx}, {page_cy})"
         );
-    }
-
-    #[test]
-    fn floating_color_dock_wildcard_is_pinned_separate_for_ink_and_highlighter_and_opens_only_picker()
-     {
-        let mut app = DrawCraftApp::default();
-        crate::open_notebook_in_editor(&mut app, 0);
-        app.view.study.tool_popover_open = true;
-        app.view.motion.screen = crate::motion::ScreenTransition::new(crate::AppScreen::Editor);
-
-        let ctx = egui::Context::default();
-        let viewport = Vec2::new(1280.0, 800.0);
-        let mut time = 0.0_f64;
-        for _ in 0..4 {
-            time += 0.08;
-            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.08, Vec::new());
-        }
-        let initial_dock_rect = app.view.color_dock.last_rect;
-        let initial_ink_wildcard = app.session.prefs.wildcard_ink;
-        let initial_hl_wildcard = app.session.prefs.wildcard_highlighter;
-
-        // Click the pinned wildcard dot at the top of the dock (right below grip + divider).
-        let wildcard_pos = egui::pos2(
-            initial_dock_rect.center().x,
-            initial_dock_rect.top()
-                + COLOR_DOCK_INNER_MARGIN_Y
-                + COLOR_DOCK_GRIP_SIZE.y
-                + COLOR_DOCK_ITEM_GAP
-                + COLOR_DOCK_DIVIDER_H
-                + COLOR_DOCK_ITEM_GAP
-                + COLOR_DOCK_WILDCARD_SIZE.y * 0.5,
-        );
-        for pressed in [true, false] {
-            time += 0.04;
-            let _ = step_editor_frame(
-                &ctx,
-                &mut app,
-                viewport,
-                time,
-                0.04,
-                vec![
-                    egui::Event::PointerMoved(wildcard_pos),
-                    egui::Event::PointerButton {
-                        pos: wildcard_pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
-        assert_eq!(app.session.active_pen().color, initial_ink_wildcard);
-        assert_eq!(
-            app.view.color_dock.selected_wildcard,
-            Some(PaletteTarget::Ink)
-        );
-        assert!(
-            !app.view.color_picker.open,
-            "first click selects the wildcard color without opening a popover"
-        );
-
-        // Click the first Classic palette swatch right below the wildcard divider to switch back.
-        let first_swatch_pos = egui::pos2(
-            initial_dock_rect.center().x,
-            initial_dock_rect.top()
-                + COLOR_DOCK_INNER_MARGIN_Y
-                + COLOR_DOCK_GRIP_SIZE.y
-                + COLOR_DOCK_DIVIDER_H * 2.0
-                + COLOR_DOCK_WILDCARD_SIZE.y
-                + COLOR_DOCK_ITEM_GAP * 4.0
-                + COLOR_DOCK_SWATCH_SIZE.y * 0.5,
-        );
-        for pressed in [true, false] {
-            time += 0.04;
-            let _ = step_editor_frame(
-                &ctx,
-                &mut app,
-                viewport,
-                time,
-                0.04,
-                vec![
-                    egui::Event::PointerMoved(first_swatch_pos),
-                    egui::Event::PointerButton {
-                        pos: first_swatch_pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
-        assert_eq!(
-            app.session.active_pen().color.to_hex(),
-            drawcraft_color::INK_PALETTE[0].color.to_hex()
-        );
-        assert_eq!(app.view.color_dock.selected_wildcard, None);
-        assert!(
-            (app.view.color_dock.last_rect.height() - initial_dock_rect.height()).abs() <= 1.0,
-            "wildcard dot stays pinned in the dock without changing dock height"
-        );
-
-        // Click wildcard dot to alternate back, then click again while active to open pure Color Picker.
-        for _click in 0..2 {
-            for pressed in [true, false] {
-                time += 0.04;
-                let _ = step_editor_frame(
-                    &ctx,
-                    &mut app,
-                    viewport,
-                    time,
-                    0.04,
-                    vec![
-                        egui::Event::PointerMoved(wildcard_pos),
-                        egui::Event::PointerButton {
-                            pos: wildcard_pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                );
-            }
-        }
-        assert_eq!(app.session.active_pen().color, initial_ink_wildcard);
-        assert!(app.view.color_picker.is_wildcard_mode());
-        assert!(!app.view.color_picker.is_palette_mode());
-
-        // Switching to Highlighter keeps a completely separate wildcard color.
-        app.view.color_picker.close();
-        app.session
-            .execute("tool.select", &json!({ "tool": "Highlighter" }))
-            .unwrap();
-        for _ in 0..6 {
-            time += 0.05;
-            let _ = step_editor_frame(&ctx, &mut app, viewport, time, 0.05, Vec::new());
-        }
-        let hl_dock = app.view.color_dock.last_rect;
-        let hl_wildcard_pos = egui::pos2(
-            hl_dock.center().x,
-            hl_dock.top()
-                + COLOR_DOCK_INNER_MARGIN_Y
-                + COLOR_DOCK_GRIP_SIZE.y
-                + COLOR_DOCK_ITEM_GAP
-                + COLOR_DOCK_DIVIDER_H
-                + COLOR_DOCK_ITEM_GAP
-                + COLOR_DOCK_WILDCARD_SIZE.y * 0.5,
-        );
-        for pressed in [true, false] {
-            time += 0.04;
-            let _ = step_editor_frame(
-                &ctx,
-                &mut app,
-                viewport,
-                time,
-                0.04,
-                vec![
-                    egui::Event::PointerMoved(hl_wildcard_pos),
-                    egui::Event::PointerButton {
-                        pos: hl_wildcard_pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
-        assert_eq!(app.session.active_pen().color, initial_hl_wildcard);
-        assert_eq!(app.session.prefs.wildcard_ink, initial_ink_wildcard);
-        assert_ne!(initial_ink_wildcard, initial_hl_wildcard);
     }
 
     fn find_slider_track_inside(

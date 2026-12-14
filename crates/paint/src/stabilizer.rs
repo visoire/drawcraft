@@ -1819,6 +1819,20 @@ mod tests {
     }
 
     #[test]
+    fn handwriting_smoothing_trails_the_pen_by_no_more_than_one_sample() {
+        let mut stab = StrokeStabilizer::new(&SmoothingConfig::handwriting(), 1.0);
+        let mut out = Vec::new();
+        for i in 0..30 {
+            stab.push(
+                StrokeSample::from_xy_pressure(f64::from(i) * 10.0, 0.0, 0.7),
+                &mut out,
+            );
+        }
+        let trail = 290.0 - out.last().unwrap().x;
+        assert!(trail <= 10.0 + 1e-6, "ink trails the pen by {trail}");
+    }
+
+    #[test]
     fn arithmetic_mean_buffer_10_prefills_and_finalizes_smoothly_to_endpoint() {
         let cfg = SmoothingConfig::default();
         let mut stab = StrokeStabilizer::new(&cfg, 1.0);

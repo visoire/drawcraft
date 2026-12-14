@@ -813,6 +813,23 @@ impl Session {
         Ok(())
     }
 
+    /// Permanently removes one Trash entry with its file, recognized text and recordings.
+    pub(crate) fn delete_trashed_notebook(&mut self, index: usize) -> Result<(), String> {
+        let Some(entry) = self.trashed_notebooks.get(index) else {
+            return Err("trash index out of bounds".to_string());
+        };
+        if let Some(path) = entry.path.as_ref()
+            && let Err(err) = fs::remove_file(path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("failed to delete the notebook file: {err}"));
+        }
+        let removed = [self.trashed_notebooks.remove(index).doc];
+        self.forget_recognized_text(&removed);
+        self.forget_audio(&removed);
+        Ok(())
+    }
+
     /// Removes items whose 30-day recovery period has ended.
     pub(crate) fn cleanup_expired_trash(&mut self) {
         let now_ms = unix_now_ms();
@@ -1237,7 +1254,7 @@ mod tests {
     }
 
     #[test]
-    fn trash_cannot_be_deleted_manually_and_expires_automatically() {
+    fn trash_entries_can_be_deleted_for_good_and_expire_automatically() {
         let dir = temp_lib_dir("trash_auto_expire");
         let mut session = Session::open_library(dir.0.clone());
 
@@ -1246,13 +1263,25 @@ mod tests {
             .unwrap();
         assert_eq!(session.trashed_notebooks.len(), 1);
 
-        // Manual deletion from Trash is disabled.
+        // Deleting for good needs a real entry and takes its file with it.
         assert!(
             session
-                .execute("notebook.trash.delete", &json!({ "index": 0 }))
+                .execute("notebook.trash.delete", &json!({ "index": 9 }))
                 .is_err()
         );
         assert_eq!(session.trashed_notebooks.len(), 1);
+        let file = session.trashed_notebooks[0].path.clone().unwrap();
+        session
+            .execute("notebook.trash.delete", &json!({ "index": 0 }))
+            .unwrap();
+        assert!(session.trashed_notebooks.is_empty());
+        assert!(!file.exists());
+        session
+            .execute("notebook.create", &json!({ "title": "Second" }))
+            .unwrap();
+        session
+            .execute("notebook.delete", &json!({ "index": 0 }))
+            .unwrap();
 
         // Non-expired items remain after cleanup and can be restored.
         let kept = session

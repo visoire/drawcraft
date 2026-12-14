@@ -44,7 +44,7 @@ All colors live in `drawcraft-color` (`Tokens::light()` / `Tokens::dark()`). Nev
 - **Fonts (Local SIL OFL only — zero CDN requests):**
   - UI Sans: `Inter` / `Geist` (clean, legible on Retina iPad displays)
   - Monospace / Numeric: `Geist Mono` with `tabular-nums` for page counters (`12 / 148`), zoom (`125%`), stroke widths (`1.5 pt`), and study timers.
-- **Hierarchy:** Sentence case throughout; concise plain-English labels; inline non-jargon subtitles on settings cards explaining *what a setting adjusts* and *how it changes writing feel*.
+- **Hierarchy:** Sentence case throughout; concise plain-English labels; a setting is one line, and what it does goes in its hover hint.
 - **Icons:** Exclusively locally vendored **Lucide 24×24 rounded outline SVGs** (`ISC`, recorded in `ATTRIBUTION.md`), tinted dynamically from active theme tokens. Never draw ad-hoc replacement icons by hand.
 
 ---
@@ -53,7 +53,7 @@ All colors live in `drawcraft-color` (`Tokens::light()` / `Tokens::dark()`). Nev
 
 ### 4.1 Two-level top chrome & floating canvas pills
 - **Navigation bar (48 px, `chrome.rs`):** calm recessed `#F5F5F7` / `#16171B` strip with Library, Pages (`P`), Find (`Cmd+F`) on the left; elevated active document tabs + `+` in the middle; save state, Share, Flashcards, Focus mode and `⋯` overflow menu (Add page, Clear page, Page format, Dark PDF pages, Left-handed layout, Draw with finger, Theme, Profile & Sync, Settings) on the right.
-- **Minimalist tool strip (`toolbar.rs`):** pure-white (`#FFFFFF` / `#1C1D22`) single-row strip with a borderless recessed tool track and cobalt-tinted active pill, three inline color dots + three stroke-size dots, and only Add Page + Zoom% fit pill on the right. A second tap on the active pen, eraser or laser opens its settings popover. The floating left color dock is hidden on touch/iPadOS screens so the canvas edge stays clear for palm rest.
+- **Minimalist tool strip (`toolbar.rs`):** pure-white (`#FFFFFF` / `#1C1D22`) single-row strip with a borderless recessed tool track and cobalt-tinted active pill, the color dots with a `+` button (also for text, selection and laser colors) + three stroke-size dots, and only Add Page + Zoom% fit pill on the right. A second tap on the active pen, eraser or laser opens its settings popover. There is no floating color bar beside the page, so the canvas edge stays clear for palm rest.
 - **Floating canvas pills (`canvas.rs`):** unobtrusive floating `[ Undo | Redo ]` pill in the top-left corner of the canvas (mirrored to top-right in left-handed mode) and a quiet `Page X / N` pill in the bottom-right corner (hidden in focus mode or modals), plus layered physical paper drop shadows.
 - **Minimalist library (`home.rs`, `library_folders.rs`):** calm two-surface layout (`#F5F5F7` sidebar with Flashcards shortcut + pure `#FFFFFF` notebook shelf), single cobalt `+ New` focal CTA consolidating New Notebook / Import PDF / New Folder / Open `.dcraft` / Backup Packages, clean borderless pill search, and serene book-cover cards with only Star + `⋯` actions.
 - **Controls are ghosts:** zero resting borders on icon buttons, soft pill on hover, sky-blue `accent_soft` active pill, 10/14 px concentric radii, ≥ 44×44 px touch targets on iPadOS.
@@ -83,4 +83,11 @@ All colors live in `drawcraft-color` (`Tokens::light()` / `Tokens::dark()`). Nev
 - **Library:** no icon boxes behind sidebar rows; sidebar has Documents, Favorites, Marketplace only (no Shared). Hiding the sidebar leaves no replacement "Browse" button. The actionbar is `[ + New ] [ grid/sort ] | [ cloud ]` on one 28-30 px baseline. Notebook cards are borderless: cover and paper on the desk, title + page count below, then icon-only sync state, an icon-only folder marker (path as tooltip), a star and a small `v` menu. Folder pages show `Library › Parent` above the folder title.
 - **Dialogs:** title and a quiet close only (no badge icon, no subtitle); secondary buttons are ghost; New Notebook is a flat 600 px dialog (cover / paper cards, title field, Size and Color rows split by a hairline, template shelf). Folder `Color` and `Icon` grids share one 9 x 37 px lattice so switching tabs never shifts anything.
 - **Editor:** the active notebook tab is marked with a 2 px accent underline instead of an outlined box; selected icon buttons use a tint only (no accent outline).
-- **Empty states:** original 1.9 px round-cap line illustrations for Documents, Favorites, Marketplace and Trash (`crates/ui/assets/illustrations/`), no halo circles.
+- **Empty states:** original illustrations (`crates/ui/assets/illustrations/`), no halo circles. all four (Documents, Favorites, Marketplace, Trash) are solid, coloured compositions that match the folder tiles.
+
+### 2026-12-14 notes (supersede older wording above where they differ)
+- **Settings (`settings_ui.rs`):** a small group title above one card of single-line rows, label left, control right: switch, segmented switch, stepper, slider or check mark. No icons, badges or paragraphs inside cards. The library's Settings page and the editor drawer share these cards.
+- **Modern folders (`modern_folder.rs`):** optional (off by default), three styles: Graphite (matte, tinted by a folder's own color), Color (soft gradients) and Glass (frosted front). Our own drawing: back panel with a small tab, a sheet of paper, a front flap with a curved tab.
+- **Pen cursor:** a plain gray dot the size of the nib.
+- **Whiteboard:** paper to every edge, no sheet shadow; previews and exports are cropped to the content.
+- **Favorite:** solid yellow star. **Hover:** notebooks and folders lift onto a card.

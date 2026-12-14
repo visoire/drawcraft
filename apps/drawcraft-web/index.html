@@ -49,19 +49,14 @@
             -webkit-text-size-adjust: 100%;
         }
 
-        @media (prefers-color-scheme: dark) {
-            html, body { background-color: #0E0E10; }
-            #loading { color: #F2F2F5; }
-            #loading .spinner { border-color: rgba(255, 255, 255, 0.15); border-top-color: #4D8BFF; }
-            #loading .hint { color: #8E8E93; }
-        }
-
         #the_canvas_id {
             position: fixed;
-            left: 0;
-            top: 0;
-            width: 100%;
-            height: 100%;
+            /* viewport-fit=cover reaches under the home indicator and notches: keep every control
+               inside the safe area (the insets are 0 where there is nothing to avoid). */
+            left: env(safe-area-inset-left, 0px);
+            top: env(safe-area-inset-top, 0px);
+            width: calc(100% - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+            height: calc(100% - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
             touch-action: none;
             -webkit-user-select: none;
             user-select: none;
@@ -113,6 +108,32 @@
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         }
 
+        #fatal .hint { color: #8E8E93; }
+
+        #fatal button {
+            min-width: 120px;
+            min-height: 44px;
+            padding: 0 20px;
+            border: 0;
+            border-radius: 10px;
+            background: #4D8BFF;
+            color: #0E0E10;
+            font-family: inherit;
+            font-size: 1rem;
+            font-weight: 600;
+            touch-action: manipulation;
+            cursor: pointer;
+        }
+
+        #fatal button:focus-visible { outline: 2px solid #F2F2F5; outline-offset: 2px; }
+
+        @media (prefers-color-scheme: dark) {
+            html, body { background-color: #0E0E10; }
+            #loading { color: #F2F2F5; }
+            #loading .spinner { border-color: rgba(255, 255, 255, 0.15); border-top-color: #4D8BFF; }
+            #loading .hint { color: #8E8E93; }
+        }
+
         @keyframes spin { to { transform: rotate(360deg); } }
 
         @media (prefers-reduced-motion: reduce) {
@@ -128,8 +149,9 @@
     </div>
     <div id="fatal" role="alert">
         <div>
-            <p>DrawCraft could not start in this browser.</p>
-            <p class="hint">It needs WebAssembly and WebGPU or WebGL2. Please update Safari, Chrome or Firefox.</p>
+            <p id="fatal-title">DrawCraft could not start in this browser.</p>
+            <p id="fatal-hint" class="hint">It needs WebAssembly and WebGPU or WebGL2. Please update Safari, Chrome or Firefox.</p>
+            <button type="button" onclick="location.reload()">Reload</button>
         </div>
     </div>
 
@@ -158,12 +180,38 @@
         }, true);
         // iPadOS: stop double-tap zoom and rubber-banding outside the canvas.
         document.addEventListener('dblclick', function (e) { e.preventDefault(); }, { passive: false });
-        window.addEventListener('error', function () {
+        // A start that fails must say so instead of spinning forever. Only while the loading screen
+        // is still up: later errors belong to the running app.
+        function showStartError(downloadFailed) {
             var loading = document.getElementById('loading');
-            if (loading && loading.parentNode) {
-                var fatal = document.getElementById('fatal');
-                if (fatal) { fatal.style.display = 'flex'; }
+            var fatal = document.getElementById('fatal');
+            if (!loading || !fatal) { return; }
+            if (downloadFailed) {
+                document.getElementById('fatal-title').textContent = 'DrawCraft could not be loaded.';
+                document.getElementById('fatal-hint').textContent =
+                    'Check your connection and reload. Your notebooks stay on this device.';
             }
+            loading.hidden = true;
+            loading.style.display = 'none';
+            fatal.style.display = 'flex';
+        }
+        // Chrome, Firefox and Safari word a failed download differently.
+        function isDownloadError(reason) {
+            return !navigator.onLine
+                || /fetch|import|network|load failed|http status|mime/i.test(String(reason && reason.message || reason));
+        }
+        // Capture phase: a script or preload that fails to download does not bubble to window.
+        window.addEventListener('error', function (e) {
+            var tag = e.target && e.target.tagName;
+            if (tag === 'SCRIPT' || tag === 'LINK') {
+                if (tag === 'SCRIPT' || /preload/.test(e.target.rel)) { showStartError(true); }
+            } else if (e.target === window) {
+                showStartError(isDownloadError(e.error || e.message));
+            }
+        }, true);
+        // The module loader and WebAssembly start-up report failures as rejected promises.
+        window.addEventListener('unhandledrejection', function (e) {
+            showStartError(isDownloadError(e.reason));
         });
     </script>
 </body>

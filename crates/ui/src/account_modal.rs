@@ -1902,16 +1902,12 @@ pub(crate) fn render_profile_identity_card(app: &mut DrawCraftApp, ui: &mut egui
         );
     });
     ui.add_space(3.0);
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(
-                "Update how your name appears across devices and change your unique @username handle used for signing in.",
-            )
-            .size(11.0)
-            .color(t.text_muted),
-        )
-        .wrap(),
-    );
+    let handle = app
+        .session
+        .sync_status_summary()
+        .username
+        .map_or_else(String::new, |name| format!("Signed in as @{name}"));
+    ui.label(egui::RichText::new(handle).size(11.0).color(t.text_muted));
     ui.add_space(10.0);
 
     let mut submit_on_enter = false;

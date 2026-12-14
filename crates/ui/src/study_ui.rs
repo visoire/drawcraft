@@ -392,21 +392,6 @@ fn run(app: &mut DrawCraftApp, id: &str, params: serde_json::Value) -> Option<se
 // Preferences card (right settings drawer)
 // ---------------------------------------------------------------------------------------------
 
-fn toggle_row(ui: &mut egui::Ui, value: &mut bool, label: &str, hint: &str, t: &Tokens) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.set_min_height(ROW_HEIGHT);
-        let width = ui.available_width();
-        let resp = ui.add_sized(
-            vec2(width, ROW_HEIGHT),
-            egui::Checkbox::new(value, RichText::new(label).color(t.text)),
-        );
-        changed = resp.changed();
-        resp.on_hover_text(hint);
-    });
-    changed
-}
-
 /// What each PDF page filter does, for a hover hint.
 fn pdf_filter_hint(filter: PdfFilter) -> &'static str {
     match filter {
@@ -419,153 +404,116 @@ fn pdf_filter_hint(filter: PdfFilter) -> &'static str {
     }
 }
 
-/// Left-handed layout and Pencil-only vs finger drawing.
 pub(crate) fn draw_study_prefs_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let mut left = app.session.prefs.left_handed;
     let mut finger = app.session.prefs.finger_drawing;
-    Frame::new()
-        .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.label(RichText::new("Writing and reading").strong().color(t.text));
+    crate::settings_ui::group(ui, t, "Writing", |ui| {
+        if crate::settings_ui::toggle(
+            ui,
+            t,
+            "Draw with finger as well",
+            &mut finger,
+            "Off: the Pencil draws and a finger pans or zooms (palm rejection). On: one finger draws too.",
+        ) {
+            run(app, "prefs.setStudy", json!({ "finger_drawing": finger }));
+        }
+        crate::settings_ui::divider(ui, t);
+        if crate::settings_ui::toggle(
+            ui,
+            t,
+            "Left-handed layout",
+            &mut left,
+            "Mirrors the pages and settings drawers so your palm never rests on them.",
+        ) {
+            run(app, "prefs.setStudy", json!({ "left_handed": left }));
+        }
+        if app.session.prefs.finger_drawing {
             ui.label(
-                RichText::new("How the Pencil and your fingers behave.")
+                RichText::new("Pencil-only is off: a resting palm may leave marks.")
                     .size(12.0)
-                    .color(t.text_muted),
+                    .color(t.warning_fg),
             );
-            ui.add_space(4.0);
-            if toggle_row(
-                ui,
-                &mut finger,
-                "Draw with finger as well",
-                "Off: the Pencil draws and a finger pans or zooms (palm rejection). On: one finger draws too.",
-                t,
-            ) {
-                run(
-                    app,
-                    "prefs.setStudy",
-                    json!({ "finger_drawing": finger }),
-                );
-            }
-            if toggle_row(
-                ui,
-                &mut left,
-                "Left-handed layout",
-                "Mirrors the pages and settings drawers so your palm never rests on them.",
-                t,
-            ) {
-                run(app, "prefs.setStudy", json!({ "left_handed": left }));
-            }
-            if app.session.prefs.finger_drawing {
-                ui.label(
-                    RichText::new("Pencil-only is off: a resting palm may leave marks.")
-                        .size(12.0)
-                        .color(t.warning_fg),
-                );
-            }
-        });
+            ui.add_space(8.0);
+        }
+    });
 }
 
-/// Reading filter for PDF pages: Off, Dark, OLED black or Sepia, with a strength.
 pub(crate) fn draw_pdf_filter_card(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let filter = app.session.prefs.effective_pdf_filter();
     let mut strength = app.session.prefs.pdf_filter_strength;
-    Frame::new()
-        .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().slider_width = (ui.available_width() - 190.0).clamp(120.0, 360.0);
-            ui.label(RichText::new("PDF page colors").strong().color(t.text));
-            ui.label(
-                RichText::new(
-                    "Changes how PDF pages look while you read. Exports keep the original colors.",
-                )
-                .size(12.0)
-                .color(t.text_muted),
-            );
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                for option in PdfFilter::ALL {
-                    let resp = ui
-                        .add_sized(
-                            vec2(88.0, ROW_HEIGHT),
-                            egui::Button::selectable(
-                                filter == option,
-                                RichText::new(option.label()).color(t.text),
-                            ),
-                        )
-                        .on_hover_text(pdf_filter_hint(option));
-                    if resp.clicked() && filter != option {
-                        run(
-                            app,
-                            "prefs.setStudy",
-                            json!({ "pdf_filter": option.name() }),
-                        );
-                    }
-                }
-            });
-            if filter != PdfFilter::None {
-                ui.horizontal(|ui| {
-                    ui.set_min_height(ROW_HEIGHT);
-                    ui.label(RichText::new("Strength").color(t.text_muted));
-                    let resp = ui.add(
-                        egui::Slider::new(&mut strength, 0.0..=1.0)
-                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                    );
-                    if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
-                        run(
-                            app,
-                            "prefs.setStudy",
-                            json!({ "pdf_filter_strength": strength }),
-                        );
-                    }
-                });
-            }
-            let (lo, hi) = drawcraft_color::PAGE_ADJUST_RANGE;
-            for (label, key, current) in [
-                ("Contrast", "pdf_contrast", app.session.prefs.pdf_contrast),
-                (
-                    "Brightness",
-                    "pdf_brightness",
-                    app.session.prefs.pdf_brightness,
-                ),
-            ] {
-                let mut value = current;
-                ui.horizontal(|ui| {
-                    ui.set_min_height(ROW_HEIGHT);
-                    ui.label(RichText::new(label).color(t.text_muted));
-                    let resp = ui.add(
-                        egui::Slider::new(&mut value, lo..=hi)
-                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                    );
-                    if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
-                        run(app, "prefs.setStudy", json!({ key: value }));
-                    }
-                });
-            }
-            let adjusted = (app.session.prefs.pdf_contrast - 1.0).abs() > f32::EPSILON
-                || (app.session.prefs.pdf_brightness - 1.0).abs() > f32::EPSILON;
-            if adjusted
-                && ui
+    crate::settings_ui::group(ui, t, "PDF page colors", |ui| {
+        ui.spacing_mut().slider_width = (ui.available_width() - 170.0).clamp(90.0, 260.0);
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            for option in PdfFilter::ALL {
+                let width = ((ui.available_width() - 24.0) / 4.0).clamp(56.0, 96.0);
+                let resp = ui
                     .add_sized(
-                        vec2(120.0, ROW_HEIGHT),
-                        egui::Button::new(RichText::new("Reset contrast").color(t.text)),
+                        vec2(width, 32.0),
+                        egui::Button::selectable(
+                            filter == option,
+                            RichText::new(option.label()).color(t.text),
+                        ),
                     )
-                    .on_hover_text("Sets contrast and brightness back to 100%.")
-                    .clicked()
-            {
-                run(
-                    app,
-                    "prefs.setStudy",
-                    json!({ "pdf_contrast": 1.0, "pdf_brightness": 1.0 }),
-                );
+                    .on_hover_text(pdf_filter_hint(option));
+                if resp.clicked() && filter != option {
+                    run(
+                        app,
+                        "prefs.setStudy",
+                        json!({ "pdf_filter": option.name() }),
+                    );
+                }
             }
         });
+        ui.add_space(6.0);
+        crate::settings_ui::divider(ui, t);
+        if filter != PdfFilter::None {
+            crate::settings_ui::row(ui, t, "Strength", |ui| {
+                let resp = crate::settings_ui::percent_slider(ui, t, &mut strength, 0.0..=1.0);
+                if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                    run(
+                        app,
+                        "prefs.setStudy",
+                        json!({ "pdf_filter_strength": strength }),
+                    );
+                }
+            });
+        }
+        let (lo, hi) = drawcraft_color::PAGE_ADJUST_RANGE;
+        for (label, key, current) in [
+            ("Contrast", "pdf_contrast", app.session.prefs.pdf_contrast),
+            (
+                "Brightness",
+                "pdf_brightness",
+                app.session.prefs.pdf_brightness,
+            ),
+        ] {
+            let mut value = current;
+            crate::settings_ui::row(ui, t, label, |ui| {
+                let resp = crate::settings_ui::percent_slider(ui, t, &mut value, lo..=hi);
+                if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                    run(app, "prefs.setStudy", json!({ key: value }));
+                }
+            });
+        }
+        let adjusted = (app.session.prefs.pdf_contrast - 1.0).abs() > f32::EPSILON
+            || (app.session.prefs.pdf_brightness - 1.0).abs() > f32::EPSILON;
+        if adjusted
+            && ui
+                .add_sized(
+                    vec2(120.0, ROW_HEIGHT),
+                    egui::Button::new(RichText::new("Reset contrast").color(t.text)),
+                )
+                .on_hover_text("Sets contrast and brightness back to 100%.")
+                .clicked()
+        {
+            run(
+                app,
+                "prefs.setStudy",
+                json!({ "pdf_contrast": 1.0, "pdf_brightness": 1.0 }),
+            );
+        }
+    });
 }
 // ---------------------------------------------------------------------------------------------
 // Flashcards window

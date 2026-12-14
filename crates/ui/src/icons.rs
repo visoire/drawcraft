@@ -656,6 +656,7 @@ fn measure_switch_segment(
     font_size: f32,
     seg_h: f32,
 ) -> MeasuredSegment {
+    let min_w = min_target(ui.ctx(), seg_h);
     let icon_dim = 14.0_f32;
     let pad_x = 7.0_f32;
     let gap = 4.5_f32;
@@ -674,7 +675,7 @@ fn measure_switch_segment(
     };
     MeasuredSegment {
         galley,
-        compact_width,
+        compact_width: compact_width.max(min_w),
     }
 }
 
@@ -817,7 +818,12 @@ pub fn segmented_switch(
         } else {
             Sense::hover()
         };
-        let mut resp = ui.interact(seg_rects[idx], seg_id, sense);
+        let hit_rect = if touch {
+            seg_rects[idx].expand2(Vec2::new(seg_gap * 0.5, track_pad))
+        } else {
+            seg_rects[idx]
+        };
+        let mut resp = ui.interact(hit_rect, seg_id, sense);
         if opt.enabled {
             resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         }

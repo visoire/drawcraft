@@ -393,7 +393,7 @@ impl LibraryScope {
             Self::Marketplace => "Templates, covers, and study packs are coming soon.",
             Self::Unfiled => "Notebooks that are not in a folder yet.",
             Self::Trash => {
-                "Deleted notebooks stay in Trash for 30 days and are removed automatically when they expire. Restore a notebook any time before then."
+                "Deleted notebooks stay here for 30 days, then they are removed. You can restore them or delete them for good."
             }
             Self::Folder(_) => "Open a subfolder or notebook below.",
             Self::Tag(_) => "Notebooks labeled with this tag, from every folder.",
@@ -630,7 +630,8 @@ fn menu_item_tinted(
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), sense);
+    let height = crate::icons::min_target(ui.ctx(), 28.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), sense);
     if ui.is_rect_visible(rect) {
         let hovered = enabled && resp.hovered();
         let fg = if !enabled {
@@ -789,8 +790,20 @@ pub(crate) fn paint_studio_folder_icon(
     rect: Rect,
     custom_color: Option<Color>,
     icon_key: Option<&str>,
-    _t: &Tokens,
+    style: drawcraft_doc::FolderStyle,
+    t: &Tokens,
 ) {
+    if !style.is_classic() {
+        let base = custom_color.map(to_color32);
+        let (face, emblem) =
+            crate::modern_folder::paint(p, rect, style, base, DEFAULT_FOLDER_BLUE, t);
+        if let Some(icon) = icon_key.and_then(crate::icons::folder_icon_from_key) {
+            let dim = (face.height() * 0.44).clamp(16.0, 40.0);
+            let icon_rect = Rect::from_center_size(face.center(), Vec2::splat(dim));
+            paint_icon(p, icon_rect, icon, emblem);
+        }
+        return;
+    }
     let base = custom_color.map_or(DEFAULT_FOLDER_BLUE, to_color32);
     let darken = |c: Color32, f: f32| -> Color32 {
         Color32::from_rgba_unmultiplied(
@@ -1720,7 +1733,15 @@ pub(crate) fn draw_subfolder_tiles(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for node in row {
-                rects.push(draw_folder_tile(ui, node, tile_w, can_add, t, &mut actions));
+                rects.push(draw_folder_tile(
+                    ui,
+                    node,
+                    tile_w,
+                    can_add,
+                    app.session.prefs.folder_style,
+                    t,
+                    &mut actions,
+                ));
             }
         });
     }
@@ -1735,6 +1756,7 @@ fn draw_folder_tile(
     node: &FolderNode,
     tile_w: f32,
     can_add: bool,
+    style: drawcraft_doc::FolderStyle,
     t: &Tokens,
     actions: &mut Vec<LibraryAction>,
 ) -> Rect {
@@ -1797,12 +1819,14 @@ fn draw_folder_tile(
                 StrokeKind::Inside,
             );
         }
-        let lift = -2.0 * hover_t;
+        crate::theme::paint_hover_card(p, rect, hover_t, t);
+        let lift = -3.0 * hover_t;
         paint_studio_folder_icon(
             p,
             folder_rect.translate(Vec2::new(0.0, lift)),
             node.color,
             node.icon.as_deref(),
+            style,
             t,
         );
 

@@ -18,7 +18,6 @@ use crate::icons::{Icon, compact_icon_button, icon_button, paint_icon};
 use crate::theme::{Tokens, to_color32};
 
 const POPOVER_WIDTH: f32 = 288.0;
-const SV_BOX_HEIGHT_WILDCARD: f32 = 128.0;
 const SV_BOX_HEIGHT_SWATCH: f32 = 124.0;
 const SV_BOX_HEIGHT_EDITOR: f32 = 114.0;
 const HUE_BAR_HEIGHT: f32 = 14.0;
@@ -37,14 +36,12 @@ fn palette_target_str(target: PaletteTarget) -> &'static str {
 /// Active screen displayed inside the floating color popover.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ColorPopoverMode {
-    /// Pure color picker for the standalone wildcard color (never touches palettes).
-    Wildcard,
-    /// Quick swatch editor opened by right-clicking a custom palette dot in the dock.
+    /// Quick swatch editor for one color of your own palette.
     EditSwatch {
         preset_id: String,
         slot_index: usize,
     },
-    /// Palette switcher and manager opened from the dock's Palettes button.
+    /// Palette switcher and manager.
     Palettes,
     /// Full custom palette editor (rename, add/remove/edit swatches, delete palette).
     PaletteEditor {
@@ -74,7 +71,7 @@ impl Default for ColorPickerState {
         let initial = Color::from_hex("#141923").unwrap_or(Color::BLACK);
         Self {
             open: false,
-            mode: ColorPopoverMode::Wildcard,
+            mode: ColorPopoverMode::Palettes,
             target: PaletteTarget::Ink,
             hsv: initial.to_hsv(),
             hex_draft: initial.to_hex(),
@@ -87,17 +84,6 @@ impl Default for ColorPickerState {
 }
 
 impl ColorPickerState {
-    /// Opens the pure standalone wildcard color picker anchored under `anchor_rect`.
-    pub fn open_wildcard(&mut self, kind: PenKind, color: Color, anchor_rect: Rect) {
-        self.target = PaletteTarget::for_pen(kind);
-        self.mode = ColorPopoverMode::Wildcard;
-        self.clear_name_draft();
-        self.sync_from_color(color);
-        self.anchor_rect = anchor_rect;
-        self.open = true;
-        self.opened_this_frame = true;
-    }
-
     /// Opens the quick swatch editor for `slot_index` in custom palette `preset_id`.
     pub fn open_edit_swatch(
         &mut self,
@@ -128,11 +114,6 @@ impl ColorPickerState {
         self.anchor_rect = anchor_rect;
         self.open = true;
         self.opened_this_frame = true;
-    }
-
-    #[must_use]
-    pub fn is_wildcard_mode(&self) -> bool {
-        self.open && matches!(self.mode, ColorPopoverMode::Wildcard)
     }
 
     #[must_use]
@@ -194,7 +175,6 @@ pub fn show_popover(app: &mut DrawCraftApp, ui: &mut egui::Ui) {
     }
 
     let est_height = match &app.view.color_picker.mode {
-        ColorPopoverMode::Wildcard => 270.0,
         ColorPopoverMode::EditSwatch { .. } => 315.0,
         ColorPopoverMode::Palettes => 380.0,
         ColorPopoverMode::PaletteEditor { .. } => 450.0,
@@ -202,37 +182,8 @@ pub fn show_popover(app: &mut DrawCraftApp, ui: &mut egui::Ui) {
     let anchor = app.view.color_picker.anchor_rect;
     let margin = 12_i8;
     let total_w = POPOVER_WIDTH + f32::from(margin) * 2.0;
-    let dock_rect = app.view.color_dock.last_rect;
-    let from_color_dock = dock_rect.is_positive()
-        && anchor != Rect::NOTHING
-        && dock_rect.intersects(anchor.expand(4.0));
     let (desired_x, desired_y) = if anchor == Rect::NOTHING {
         (viewport.center().x - total_w * 0.5, viewport.top() + 52.0)
-    } else if from_color_dock {
-        let canvas_bounds = app
-            .view
-            .last_canvas_rect
-            .filter(|r| r.is_positive())
-            .unwrap_or(viewport);
-        let left_candidate = dock_rect.left() - total_w - 10.0;
-        let right_candidate = dock_rect.right() + 10.0;
-        let prefer_right = dock_rect.center().x <= canvas_bounds.center().x;
-        let x = if prefer_right {
-            if right_candidate + total_w <= viewport.right() - 8.0 {
-                right_candidate
-            } else if left_candidate >= viewport.left() + 8.0 {
-                left_candidate
-            } else {
-                viewport.center().x - total_w * 0.5
-            }
-        } else if left_candidate >= viewport.left() + 8.0 {
-            left_candidate
-        } else if right_candidate + total_w <= viewport.right() - 8.0 {
-            right_candidate
-        } else {
-            viewport.center().x - total_w * 0.5
-        };
-        (x, anchor.center().y - est_height * 0.5)
     } else {
         (anchor.left(), anchor.bottom() + 6.0)
     };
@@ -268,10 +219,9 @@ pub fn show_popover(app: &mut DrawCraftApp, ui: &mut egui::Ui) {
     let clicked_outside = !just_opened
         && ctx.input(|i| {
             i.pointer.primary_pressed()
-                && i.pointer.interact_pos().is_some_and(|p| {
-                    !area_resp.response.rect.contains(p)
-                        && !(dock_rect.is_positive() && dock_rect.contains(p))
-                })
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !area_resp.response.rect.contains(p))
         });
     if clicked_outside {
         commit_palette_name_draft(app);
@@ -281,7 +231,6 @@ pub fn show_popover(app: &mut DrawCraftApp, ui: &mut egui::Ui) {
 
 fn render_popover_contents(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     match app.view.color_picker.mode.clone() {
-        ColorPopoverMode::Wildcard => render_wildcard_mode(app, ui, t),
         ColorPopoverMode::EditSwatch {
             preset_id,
             slot_index,
@@ -324,47 +273,6 @@ fn draw_popover_header(
     });
     ui.add(egui::Label::new(RichText::new(subtitle).size(10.5).color(t.text_muted)).wrap());
     (back_clicked, close_clicked)
-}
-
-fn render_wildcard_mode(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    let target = app.view.color_picker.target;
-    let (title, subtitle) = match target {
-        PaletteTarget::Ink => (
-            "Custom Color",
-            "Standalone color for all pens — independent of palettes.",
-        ),
-        PaletteTarget::Highlighter => (
-            "Highlighter Custom Color",
-            "Standalone highlighter color — independent of palettes.",
-        ),
-    };
-    let (_, close_clicked) = draw_popover_header(ui, title, subtitle, None, t);
-    if close_clicked {
-        app.view.color_picker.close();
-        return;
-    }
-    ui.add_space(8.0);
-
-    let mut color_changed =
-        draw_sv_square(ui, &mut app.view.color_picker, SV_BOX_HEIGHT_WILDCARD, t);
-    ui.add_space(6.0);
-    color_changed |= draw_hue_bar(ui, &mut app.view.color_picker, t);
-    ui.add_space(8.0);
-    color_changed |= draw_preview_and_hex_row(ui, &mut app.view.color_picker, t);
-
-    if color_changed {
-        let picked = app.view.color_picker.current_color();
-        let _ = app.session.execute(
-            "palette.setWildcard",
-            &json!({
-                "target": palette_target_str(target),
-                "color": picked,
-                "apply_to_pen": false,
-            }),
-        );
-        app.view.color_dock.selected_wildcard = Some(target);
-        apply_color_to_target(app, picked);
-    }
 }
 
 fn render_edit_swatch_mode(
@@ -612,12 +520,10 @@ fn render_palettes_mode(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                     .session
                     .execute("palette.selectPreset", &json!({ "id": preset_id }))
                     .is_ok()
+                    && let Some(&first) = app.session.prefs.palette(target).first()
                 {
-                    app.view.color_dock.selected_wildcard = None;
-                    if let Some(&first) = app.session.prefs.palette(target).first() {
-                        app.view.color_picker.sync_from_color(first);
-                        apply_color_to_target(app, first);
-                    }
+                    app.view.color_picker.sync_from_color(first);
+                    apply_color_to_target(app, first);
                 }
             }
             PaletteRowAction::Duplicate => {
@@ -636,7 +542,6 @@ fn render_palettes_mode(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                         .prefs
                         .palette_by_id(&new_id)
                         .map_or(dup_name, |p| p.name.clone());
-                    app.view.color_dock.selected_wildcard = None;
                     app.view.color_picker.preset_name_draft = saved_name;
                     app.view.color_picker.request_focus_name_edit = true;
                     app.view.color_picker.mode = ColorPopoverMode::PaletteEditor {
@@ -656,7 +561,6 @@ fn render_palettes_mode(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                     .execute("palette.selectPreset", &json!({ "id": preset_id }))
                     .is_ok()
                 {
-                    app.view.color_dock.selected_wildcard = None;
                     app.view.color_picker.preset_name_draft = preset_name;
                     app.view.color_picker.request_focus_name_edit = false;
                     app.view.color_picker.mode = ColorPopoverMode::PaletteEditor {
@@ -690,7 +594,6 @@ fn render_palettes_mode(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                 .prefs
                 .palette_by_id(&new_id)
                 .map_or(new_name, |p| p.name.clone());
-            app.view.color_dock.selected_wildcard = None;
             app.view.color_picker.preset_name_draft = saved_name;
             app.view.color_picker.request_focus_name_edit = true;
             app.view.color_picker.mode = ColorPopoverMode::PaletteEditor {
@@ -1119,7 +1022,6 @@ fn render_palette_editor_mode(
     });
 
     if deleted {
-        app.view.color_dock.selected_wildcard = None;
         app.view.color_picker.clear_name_draft();
         app.view.color_picker.mode = ColorPopoverMode::Palettes;
         if let Some(&first) = app.session.prefs.palette(target).first() {
@@ -1508,7 +1410,7 @@ fn paint_add_swatch_cell(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
     resp
 }
 
-fn draw_danger_button(
+pub(crate) fn draw_danger_button(
     ui: &mut egui::Ui,
     icon: Option<Icon>,
     label: &str,
@@ -2007,66 +1909,6 @@ mod tests {
             "picking hue from Ink Black should yield vivid SV, got {:?}",
             state.hsv
         );
-    }
-
-    #[test]
-    fn wildcard_picker_shows_only_color_picker_and_persists_without_mutating_presets() {
-        let mut app = DrawCraftApp::default();
-        crate::open_notebook_in_editor(&mut app, 0);
-        let original_classic = app.session.prefs.ink_palette.clone();
-        let initial_hl_wildcard = app.session.prefs.wildcard_highlighter;
-
-        let anchor = Rect::from_min_size(pos2(500.0, 12.0), Vec2::splat(24.0));
-        let black = drawcraft_color::INK_PALETTE[0].color;
-        app.view
-            .color_picker
-            .open_wildcard(PenKind::FountainPen, black, anchor);
-
-        let ctx = egui::Context::default();
-        let mut time = 0.0_f64;
-        let mut shapes = Vec::new();
-        for _ in 0..4 {
-            time += 0.05;
-            shapes = step_popover_frame(&ctx, &mut app, time, Vec::new());
-        }
-        let texts = collect_picker_texts(&shapes);
-        assert!(texts.contains("Custom Color"));
-        for forbidden in [
-            "Built-in",
-            "My Palettes",
-            "Classic",
-            "Pastel",
-            "New Palette",
-        ] {
-            assert!(
-                !texts.contains(forbidden),
-                "wildcard mode must not render palette UI ({forbidden}): {texts}"
-            );
-        }
-
-        let sv_rect = shapes
-            .iter()
-            .filter_map(|c| match &c.shape {
-                egui::Shape::Mesh(m) => {
-                    let mut r = Rect::NOTHING;
-                    for v in &m.vertices {
-                        r.extend_with(v.pos);
-                    }
-                    if r.height() >= 100.0 { Some(r) } else { None }
-                }
-                _ => None,
-            })
-            .next()
-            .expect("SV square mesh in color picker");
-
-        let vivid_pos = pos2(sv_rect.right() - 12.0, sv_rect.top() + 12.0);
-        let _ = click_popover_point(&ctx, &mut app, &mut time, vivid_pos);
-
-        let picked = app.session.active_pen().color;
-        assert_ne!(picked, black);
-        assert_eq!(app.session.prefs.ink_palette, original_classic);
-        assert_eq!(app.session.prefs.wildcard_ink, picked);
-        assert_eq!(app.session.prefs.wildcard_highlighter, initial_hl_wildcard);
     }
 
     #[test]

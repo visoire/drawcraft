@@ -37,6 +37,9 @@ pub struct CitationAnchor {
     pub char_span: Option<[u32; 2]>,
 }
 
+mod board;
+pub use board::BOARD_SIDE;
+
 pub mod study;
 pub use study::{
     Flashcard, MAX_FLASHCARDS, MAX_STUDY_TAPES_PER_PAGE, ReviewGrade, ReviewSchedule,
@@ -2998,7 +3001,7 @@ impl StabilizationPreset {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::ArithmeticBuffer10 => "Arithmetic Mean (10)",
+            Self::ArithmeticBuffer10 => "Arithmetic Mean (3)",
             Self::ModeledSpring => "Modeled Spring-Mass",
             Self::CurvedBezier => "Curved Cubic Spline",
             Self::SimpleDirect => "Simple Direct",
@@ -3007,7 +3010,7 @@ impl StabilizationPreset {
 
     pub const fn badge(self) -> &'static str {
         match self {
-            Self::ArithmeticBuffer10 => "Buffer 10 · C1 Finalize",
+            Self::ArithmeticBuffer10 => "Buffer 3 · C1 Finalize",
             Self::ModeledSpring => "180 Hz Spring · Wobble Filter",
             Self::CurvedBezier => "4-Knot Catmull · Cubic Bézier",
             Self::SimpleDirect => "1:1 Direct · Zero Lag",
@@ -3017,7 +3020,7 @@ impl StabilizationPreset {
     pub const fn description(self) -> &'static str {
         match self {
             Self::ArithmeticBuffer10 => {
-                "Averages the last 10 samples in a pre-filled circular buffer and completes the tail with a C1 spline for calm, everyday handwriting."
+                "Averages the last 3 samples and completes the tail with a C1 spline: steady everyday handwriting that stays close to the pen."
             }
             Self::ModeledSpring => {
                 "Dampens slow-speed hand tremor with a time-windowed wobble filter while pulling a 180 Hz spring-mass virtual nib with natural momentum."
@@ -3033,7 +3036,7 @@ impl StabilizationPreset {
 
     pub fn to_smoothing_config(self) -> SmoothingConfig {
         match self {
-            Self::ArithmeticBuffer10 => SmoothingConfig::input_stabilization_default(),
+            Self::ArithmeticBuffer10 => SmoothingConfig::handwriting(),
             Self::ModeledSpring => SmoothingConfig {
                 stabilizer_mode: StabilizerMode::ModeledSpring,
                 stabilizer_strength: 0.55,
@@ -3199,8 +3202,9 @@ impl Default for SmoothingConfig {
 }
 
 impl SmoothingConfig {
-    /// Default input stabilization configuration (`Arithmetic mean`, buffer size `10`,
-    /// preprocessor `None`, `Finalize the stroke` enabled).
+    /// The stored default (`Arithmetic mean`, buffer size `10`, preprocessor `None`,
+    /// `Finalize the stroke` enabled). Files and content hashes leave it out, so it must not
+    /// change; what a pen writes with is [`SmoothingConfig::handwriting`].
     pub fn input_stabilization_default() -> Self {
         Self {
             stabilizer_mode: StabilizerMode::CircularBuffer,
@@ -3221,6 +3225,15 @@ impl SmoothingConfig {
             buffer_drag: 0.4,
             buffer_mass: 5.0,
             buffer_finalize_stroke: true,
+        }
+    }
+
+    /// What pens write with: the arithmetic mean of three samples. It removes the same jitter
+    /// as ten while the ink trails the pen about a quarter as far.
+    pub fn handwriting() -> Self {
+        Self {
+            buffer_size: 3,
+            ..Self::input_stabilization_default()
         }
     }
 
@@ -3496,7 +3509,7 @@ impl PenPreset {
     pub fn description(self) -> &'static str {
         match self {
             Self::FountainEveryday => {
-                "Balanced calligraphic nib with subtle directional flair and Arithmetic Mean (Buffer 10) smoothing for daily notes."
+                "Balanced calligraphic nib with subtle directional flair and light smoothing for daily notes."
             }
             Self::FountainCalligraphy => {
                 "Wide flat nib paired with silky Gaussian smoothing for ribbon-like headers and cursive flourishes."
@@ -3508,7 +3521,7 @@ impl PenPreset {
                 "Ultra-consistent fine rollerball line ideal for formulas, small labels, and compact grids."
             }
             Self::BallpointGel => {
-                "Classic smooth ballpoint with Arithmetic Mean (Buffer 10) smoothing for effortless everyday writing."
+                "Classic smooth ballpoint with light smoothing for effortless everyday writing."
             }
             Self::BallpointBold => {
                 "Thick steady marker line with Pulled-String stabilization for bold diagrams and underlines."
@@ -3535,7 +3548,7 @@ impl PenPreset {
     }
 
     pub fn settings(self) -> PenSettings {
-        match self {
+        let pen = match self {
             Self::FountainEveryday => PenSettings::fountain_pen(),
             Self::FountainCalligraphy => PenSettings {
                 size: 8.0,
@@ -3595,7 +3608,8 @@ impl PenPreset {
                 tilt_sensitivity: 1.0,
                 ..PenSettings::pencil()
             },
-        }
+        };
+        pen.for_writing()
     }
 
     pub fn apply_preserving_color(self, current_color: Color) -> PenSettings {
@@ -3814,6 +3828,16 @@ impl Default for PenSettings {
 }
 
 impl PenSettings {
+    /// The same pen as a person gets it: the stored default smoothing becomes
+    /// [`SmoothingConfig::handwriting`]. A preset's own smoothing stays.
+    #[must_use]
+    pub fn for_writing(mut self) -> Self {
+        if self.smoothing == SmoothingConfig::default() {
+            self.smoothing = SmoothingConfig::handwriting();
+        }
+        self
+    }
+
     pub fn for_kind(kind: PenKind) -> Self {
         match kind {
             PenKind::FountainPen => Self::fountain_pen(),
@@ -6948,6 +6972,39 @@ impl CustomPenPreset {
     }
 }
 
+/// How library folders are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderStyle {
+    /// The flat two-tone folder.
+    #[default]
+    Classic,
+    /// Matte graphite panels with a sheet of paper; a folder's own colour tints them.
+    Graphite,
+    /// Soft gradients of the folder's colour.
+    Color,
+    /// A frosted front over a colourful back.
+    Glass,
+}
+
+impl FolderStyle {
+    /// The styles offered under "Modern folders".
+    pub const MODERN: &[Self] = &[Self::Graphite, Self::Color, Self::Glass];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Graphite => "Graphite",
+            Self::Color => "Color",
+            Self::Glass => "Glass",
+        }
+    }
+
+    pub const fn is_classic(&self) -> bool {
+        matches!(self, Self::Classic)
+    }
+}
+
 /// Application workspace UI color theme.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UiTheme {
@@ -7932,6 +7989,9 @@ pub struct UserStudioConfig {
     /// Mirrors the page and tool drawers so a left-handed palm never reaches the toolbar.
     #[serde(default, skip_serializing_if = "is_false")]
     pub left_handed: bool,
+    /// The design library folders are drawn in.
+    #[serde(default, skip_serializing_if = "FolderStyle::is_classic")]
+    pub folder_style: FolderStyle,
     /// `false` (default) is Pencil-only: the pencil draws and fingers pan/zoom. `true` lets a single finger draw too.
     #[serde(default, skip_serializing_if = "is_false")]
     pub finger_drawing: bool,
@@ -8006,6 +8066,7 @@ impl Default for UserStudioConfig {
             saved_elements: Vec::new(),
             stylus_buttons: StylusButtonConfig::default(),
             left_handed: false,
+            folder_style: FolderStyle::Classic,
             finger_drawing: false,
             grow_page: false,
             pdf_dark_mode: false,
@@ -8035,6 +8096,7 @@ impl UserStudioConfig {
             out.theme = self.theme;
             out.auto_contrast_with_theme = self.auto_contrast_with_theme;
             out.ui_scale = self.ui_scale;
+            out.folder_style = self.folder_style;
             out.pdf_filter = self.pdf_filter;
             out.pdf_filter_strength = self.pdf_filter_strength;
             out.pdf_contrast = self.pdf_contrast;
@@ -8659,6 +8721,7 @@ impl UserStudioConfig {
             saved_elements,
             stylus_buttons: self.stylus_buttons.sanitized(),
             left_handed: self.left_handed,
+            folder_style: self.folder_style,
             finger_drawing: self.finger_drawing,
             grow_page: self.grow_page,
             pdf_dark_mode: self.pdf_dark_mode,

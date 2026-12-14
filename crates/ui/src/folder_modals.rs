@@ -224,6 +224,7 @@ fn draw_studio_folder_studio(
             preview_rect,
             app.view.folder_dialog_color,
             app.view.folder_dialog_icon.as_deref(),
+            app.session.prefs.folder_style,
             t,
         );
         ui.add_space(14.0);

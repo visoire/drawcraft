@@ -393,8 +393,11 @@ fn draw_overflow(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     }
     let ctx = ui.ctx().clone();
     let mut chosen: Option<OverflowItem> = None;
+    let max_h = (ctx.content_rect().height() - NAV_BAR_HEIGHT - 40.0).max(160.0);
     let area = egui::Area::new(popup_id)
         .order(egui::Order::Foreground)
+        // Without this the area offers its default height and cuts the list short.
+        .default_height(max_h)
         .anchor(Align2::RIGHT_TOP, vec2(-10.0, NAV_BAR_HEIGHT + 6.0))
         .show(&ctx, |ui| {
             Frame::popup(ui.style())
@@ -404,7 +407,6 @@ fn draw_overflow(app: &mut DrawCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                 .inner_margin(Margin::same(6))
                 .show(ui, |ui| {
                     ui.set_width(260.0);
-                    let max_h = (ctx.content_rect().height() - NAV_BAR_HEIGHT - 40.0).max(160.0);
                     egui::ScrollArea::vertical()
                         .max_height(max_h)
                         .show(ui, |ui| {

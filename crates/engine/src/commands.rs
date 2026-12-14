@@ -204,6 +204,11 @@ const COMMANDS: &[CommandSpec] = &[
         description: "Move a notebook out of Trash and back into the active library",
     },
     CommandSpec {
+        id: "notebook.trash.delete",
+        label: "Delete Permanently",
+        description: "Remove one notebook from Trash for good; this cannot be undone",
+    },
+    CommandSpec {
         id: "notebook.trash.cleanupExpired",
         label: "Clean Expired Trash",
         description: "Permanently remove notebooks whose 30-day recovery period has ended",
@@ -1069,6 +1074,7 @@ struct SetThemeParams {
     theme: Option<UiTheme>,
     auto_contrast_with_theme: Option<bool>,
     ui_scale: Option<f32>,
+    folder_style: Option<drawcraft_doc::FolderStyle>,
 }
 
 #[derive(Default, Deserialize)]
@@ -1421,6 +1427,7 @@ pub fn execute(session: &mut Session, id: &str, params: &Value) -> Result<Value,
         "notebook.merge" => cmd_notebook_merge(session, id, params),
         "notebook.delete" => cmd_notebook_delete(session, id, params),
         "notebook.restore" => cmd_notebook_restore(session, id, params),
+        "notebook.trash.delete" => cmd_notebook_trash_delete(session, id, params),
         "notebook.trash.cleanupExpired" => cmd_notebook_trash_cleanup(session),
         "notebook.save" => cmd_notebook_save(session, id, params),
         "notebook.load" => cmd_notebook_load(session, id, params),
@@ -4789,6 +4796,19 @@ fn cmd_notebook_restore(
     }))
 }
 
+fn cmd_notebook_trash_delete(
+    session: &mut Session,
+    id: &str,
+    params: &Value,
+) -> Result<Value, EngineError> {
+    let p: SelectIndexParams = parse_params(id, params)?;
+    session
+        .delete_trashed_notebook(p.index)
+        .map_err(|reason| invalid(id, reason))?;
+    session.bump_revision();
+    Ok(json!({ "trashCount": session.trashed_notebooks.len() }))
+}
+
 fn cmd_notebook_trash_cleanup(session: &mut Session) -> Result<Value, EngineError> {
     let before = session.trashed_notebooks.len();
     session.cleanup_expired_trash();
@@ -5304,7 +5324,7 @@ impl Session {
         } else {
             std::collections::HashMap::new()
         };
-        export_notebook_pdf_pages_full(&self.doc, ordered, mode, &|page| {
+        export_notebook_pdf_pages_full(&self.doc.with_boards_cropped(), ordered, mode, &|page| {
             runs.get(&page).cloned().unwrap_or_default()
         })
     }
@@ -5615,6 +5635,7 @@ fn resolve_page_snapshot(
     session
         .doc
         .document_for_page(idx)
+        .map(|page| page.with_boards_cropped().into_owned())
         .ok_or_else(|| invalid(id, "page index out of bounds"))
 }
 
@@ -6671,10 +6692,14 @@ fn cmd_preset_delete(
 
 fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: SetThemeParams = parse_params(id, params)?;
-    if p.theme.is_none() && p.auto_contrast_with_theme.is_none() && p.ui_scale.is_none() {
+    if p.theme.is_none()
+        && p.auto_contrast_with_theme.is_none()
+        && p.ui_scale.is_none()
+        && p.folder_style.is_none()
+    {
         return Err(invalid(
             id,
-            "requires at least one of `theme`, `auto_contrast_with_theme`, or `ui_scale`",
+            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, or `folder_style`",
         ));
     }
     if let Some(raw_scale) = p.ui_scale
@@ -6688,6 +6713,9 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     if let Some(auto_contrast) = p.auto_contrast_with_theme {
         session.prefs.auto_contrast_with_theme = auto_contrast;
     }
+    if let Some(style) = p.folder_style {
+        session.prefs.folder_style = style;
+    }
     if let Some(raw_scale) = p.ui_scale {
         session.prefs.ui_scale = drawcraft_doc::UserStudioConfig::sanitize_ui_scale(raw_scale);
     }
@@ -6697,6 +6725,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         "theme": session.prefs.theme,
         "auto_contrast_with_theme": session.prefs.auto_contrast_with_theme,
         "ui_scale": session.prefs.ui_scale,
+        "folder_style": session.prefs.folder_style,
     }))
 }
 

@@ -88,6 +88,7 @@ mod web {
                     let stylus =
                         web_stylus::WebStylusHandle::install(&stylus_canvas, Arc::clone(&ctx_slot));
                     let stylus_poll = stylus.clone();
+                    let stylus_moves = stylus.clone();
                     let stylus_end = stylus.clone();
                     let stylus_barrel = stylus.clone();
                     let stylus_secondary_barrel = stylus.clone();
@@ -119,6 +120,10 @@ mod web {
 
                     let hooks = PlatformHooks {
                         tablet_poll: Some(Box::new(move || stylus_poll.drain_samples())),
+                        coalesced_moves: Some(Box::new(move || {
+                            stylus_moves.drain_coalesced_moves()
+                        })),
+                        chrome_color: Some(Box::new(set_chrome_color)),
                         pen_end: Some(Box::new(move || stylus_end.pen_end())),
                         barrel_down: Some(Box::new(move || stylus_barrel.barrel_down())),
                         secondary_barrel_down: Some(Box::new(move || {
@@ -230,6 +235,42 @@ mod web {
         Ok(())
     }
 
+    /// Replaces the loading overlay with the start-up error from `index.html`, for failures after
+    /// the module has loaded (no usable graphics, for example).
+    pub fn show_start_error() {
+        let Some(document) = web_sys::window().and_then(|win| win.document()) else {
+            return;
+        };
+        if let Some(fatal) = document.get_element_by_id("fatal") {
+            let _ = fatal.set_attribute("style", "display: flex");
+        }
+        if let Some(loader) = document.get_element_by_id("loading") {
+            loader.remove();
+        }
+    }
+
+    /// Paints the page around the canvas (the safe-area strips) and the browser chrome in the
+    /// colour of the app theme, which can differ from the system theme.
+    fn set_chrome_color(red: u8, green: u8, blue: u8) {
+        let Some(document) = web_sys::window().and_then(|win| win.document()) else {
+            return;
+        };
+        let color = format!("#{red:02X}{green:02X}{blue:02X}");
+        let style = format!("background-color: {color}");
+        if let Some(root) = document.document_element() {
+            let _ = root.set_attribute("style", &style);
+        }
+        if let Ok(Some(body)) = document.query_selector("body") {
+            let _ = body.set_attribute("style", &style);
+        }
+        for scheme in ["light", "dark"] {
+            let selector = format!("meta[name=theme-color][media*={scheme}]");
+            if let Ok(Some(meta)) = document.query_selector(&selector) {
+                let _ = meta.set_attribute("content", &color);
+            }
+        }
+    }
+
     #[wasm_bindgen]
     pub struct WebHandle {
         runner: eframe::WebRunner,
@@ -253,4 +294,4 @@ mod web {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use web::{WebHandle, start_on_canvas};
+pub use web::{WebHandle, show_start_error, start_on_canvas};

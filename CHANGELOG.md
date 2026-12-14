@@ -4,6 +4,51 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-14
+
+### Added
+
+- Settings: "Modern folders" draws library folders as layered panels with a sheet of paper, in
+  three styles: Graphite (matte, tinted by a folder's own colour), Color (soft gradients) and Glass
+  (a frosted front).
+- Trash: each notebook can be deleted for good (tap Delete, then confirm).
+
+### Changed
+
+- Writing keeps up with the pen: pens smooth over 3 samples instead of 10 (saved notebooks are unchanged). In a
+  measurement with 60 samples a second the ink trailed about 6 px behind the pen instead of 24 px,
+  and shaky lines came out as steady as before.
+- A new whiteboard is paper without edges: it opens in the middle at full size, and exports and
+  previews show the part you wrote on. Whiteboards made earlier stay ordinary pages.
+- Settings are simpler: one card layout with switches, one-line navigation, App Scale as a
+  plus/minus stepper, and diagnostics folded under Pen & Stylus.
+- Empty Favorites, Marketplace and Trash show solid, coloured illustrations too.
+- A favorite has a solid yellow star. Notebooks and folders lift onto a card under the pointer.
+- The pen cursor over the page is a plain gray dot instead of a ring with crosshair ticks.
+- Colors sit in the top bar with a `+` button that adds more (collected in a "My Colors"
+  palette). The floating color bar beside the page is gone; hold or right-click a color for
+  palettes and editing.
+- The empty workspace shows a new solid, coloured folder illustration instead of the grey line
+  drawing.
+
+### Fixed
+
+- The text formatting bar covers all of its buttons; on touch screens they ran far past its edge.
+- Touch screens: menu rows, tool buttons and the page sidebar buttons are at least 44 px.
+- iPad portrait and split view: the editor toolbar puts the tools on one row and the ink style and
+  page controls on a second one, instead of breaking in the middle of a group.
+- The editor's overflow menu uses the height of the window instead of being cut off.
+- Web: the strips beside the canvas (safe areas) follow the app theme, not the system theme.
+- Web: after an update the app no longer mixes the old script with the new WebAssembly file, which
+  stopped it from starting.
+- Web: when the app cannot start (no usable graphics, for example), an error with a Reload
+  button replaces the loading spinner that never ended.
+- Web pen input keeps every position the browser collects between two frames. Before, only one per
+  frame reached the canvas, so on an iPad fast handwriting came out flattened and corners cut.
+- The web app starts offline after a single visit. Before, the program files were only cached on the second visit and an offline start stayed on the loading spinner.
+- The loading screen is readable in dark mode, and a start that fails (no connection, missing files) says so and offers Reload instead of spinning.
+- On iPad and iPhone, buttons at the screen edges no longer sit under the home indicator or the notch (safe areas).
+
 ## [1.3.0] - 2026-12-12
 
 ### Added
