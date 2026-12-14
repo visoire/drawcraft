@@ -7932,6 +7932,9 @@ pub struct UserStudioConfig {
     /// Mirrors the page and tool drawers so a left-handed palm never reaches the toolbar.
     #[serde(default, skip_serializing_if = "is_false")]
     pub left_handed: bool,
+    /// Draw library folders in the modern design (paper sheet between two shaded panels).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub modern_folders: bool,
     /// `false` (default) is Pencil-only: the pencil draws and fingers pan/zoom. `true` lets a single finger draw too.
     #[serde(default, skip_serializing_if = "is_false")]
     pub finger_drawing: bool,
@@ -8006,6 +8009,7 @@ impl Default for UserStudioConfig {
             saved_elements: Vec::new(),
             stylus_buttons: StylusButtonConfig::default(),
             left_handed: false,
+            modern_folders: false,
             finger_drawing: false,
             grow_page: false,
             pdf_dark_mode: false,
@@ -8035,6 +8039,7 @@ impl UserStudioConfig {
             out.theme = self.theme;
             out.auto_contrast_with_theme = self.auto_contrast_with_theme;
             out.ui_scale = self.ui_scale;
+            out.modern_folders = self.modern_folders;
             out.pdf_filter = self.pdf_filter;
             out.pdf_filter_strength = self.pdf_filter_strength;
             out.pdf_contrast = self.pdf_contrast;
@@ -8659,6 +8664,7 @@ impl UserStudioConfig {
             saved_elements,
             stylus_buttons: self.stylus_buttons.sanitized(),
             left_handed: self.left_handed,
+            modern_folders: self.modern_folders,
             finger_drawing: self.finger_drawing,
             grow_page: self.grow_page,
             pdf_dark_mode: self.pdf_dark_mode,

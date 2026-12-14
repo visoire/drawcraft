@@ -1074,6 +1074,7 @@ struct SetThemeParams {
     theme: Option<UiTheme>,
     auto_contrast_with_theme: Option<bool>,
     ui_scale: Option<f32>,
+    modern_folders: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -6690,10 +6691,14 @@ fn cmd_preset_delete(
 
 fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Value, EngineError> {
     let p: SetThemeParams = parse_params(id, params)?;
-    if p.theme.is_none() && p.auto_contrast_with_theme.is_none() && p.ui_scale.is_none() {
+    if p.theme.is_none()
+        && p.auto_contrast_with_theme.is_none()
+        && p.ui_scale.is_none()
+        && p.modern_folders.is_none()
+    {
         return Err(invalid(
             id,
-            "requires at least one of `theme`, `auto_contrast_with_theme`, or `ui_scale`",
+            "requires at least one of `theme`, `auto_contrast_with_theme`, `ui_scale`, or `modern_folders`",
         ));
     }
     if let Some(raw_scale) = p.ui_scale
@@ -6707,6 +6712,9 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
     if let Some(auto_contrast) = p.auto_contrast_with_theme {
         session.prefs.auto_contrast_with_theme = auto_contrast;
     }
+    if let Some(modern) = p.modern_folders {
+        session.prefs.modern_folders = modern;
+    }
     if let Some(raw_scale) = p.ui_scale {
         session.prefs.ui_scale = drawcraft_doc::UserStudioConfig::sanitize_ui_scale(raw_scale);
     }
@@ -6716,6 +6724,7 @@ fn cmd_theme_set(session: &mut Session, id: &str, params: &Value) -> Result<Valu
         "theme": session.prefs.theme,
         "auto_contrast_with_theme": session.prefs.auto_contrast_with_theme,
         "ui_scale": session.prefs.ui_scale,
+        "modern_folders": session.prefs.modern_folders,
     }))
 }
 

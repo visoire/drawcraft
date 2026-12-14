@@ -31,6 +31,7 @@ pub mod library_folders;
 #[cfg(not(target_arch = "wasm32"))]
 mod live_wait;
 pub mod modal;
+mod modern_folder;
 pub mod motion;
 pub mod page_format_picker;
 pub mod pages_sidebar;

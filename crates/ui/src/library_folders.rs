@@ -790,8 +790,19 @@ pub(crate) fn paint_studio_folder_icon(
     rect: Rect,
     custom_color: Option<Color>,
     icon_key: Option<&str>,
-    _t: &Tokens,
+    modern: bool,
+    t: &Tokens,
 ) {
+    if modern {
+        let base = custom_color.map(to_color32);
+        let face = crate::modern_folder::paint(p, rect, base, t);
+        if let Some(icon) = icon_key.and_then(crate::icons::folder_icon_from_key) {
+            let dim = (face.height() * 0.44).clamp(16.0, 40.0);
+            let icon_rect = Rect::from_center_size(face.center(), Vec2::splat(dim));
+            paint_icon(p, icon_rect, icon, Color32::from_white_alpha(185));
+        }
+        return;
+    }
     let base = custom_color.map_or(DEFAULT_FOLDER_BLUE, to_color32);
     let darken = |c: Color32, f: f32| -> Color32 {
         Color32::from_rgba_unmultiplied(
@@ -1721,7 +1732,15 @@ pub(crate) fn draw_subfolder_tiles(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for node in row {
-                rects.push(draw_folder_tile(ui, node, tile_w, can_add, t, &mut actions));
+                rects.push(draw_folder_tile(
+                    ui,
+                    node,
+                    tile_w,
+                    can_add,
+                    app.session.prefs.modern_folders,
+                    t,
+                    &mut actions,
+                ));
             }
         });
     }
@@ -1736,6 +1755,7 @@ fn draw_folder_tile(
     node: &FolderNode,
     tile_w: f32,
     can_add: bool,
+    modern: bool,
     t: &Tokens,
     actions: &mut Vec<LibraryAction>,
 ) -> Rect {
@@ -1805,6 +1825,7 @@ fn draw_folder_tile(
             folder_rect.translate(Vec2::new(0.0, lift)),
             node.color,
             node.icon.as_deref(),
+            modern,
             t,
         );
 

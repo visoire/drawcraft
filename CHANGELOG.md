@@ -6,6 +6,8 @@ All notable changes to DrawCraft. Format follows [Keep a Changelog](https://keep
 
 ### Added
 
+- Settings: "Modern folders" draws library folders as shaded panels with a sheet of paper, tinted by
+  the folder's colour.
 - Trash: each notebook can be deleted for good (tap Delete, then confirm).
 
 ### Changed
